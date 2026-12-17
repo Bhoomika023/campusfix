@@ -69,7 +69,7 @@ stage('Push to Docker Hub') {
                 if errorlevel 1 exit /b 1
 
                 echo Pushing Docker image...
-                docker push "%IMAGE_REPO%:%IMAGE_TAG%"
+                docker push "%IMAGE_TAG%"
                 if errorlevel 1 exit /b 1
 
                 echo Docker image pushed successfully.
