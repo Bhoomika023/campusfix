@@ -1,13 +1,14 @@
 import base64
 import copy
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from app import (
-    BASE_CATEGORIES, DEFAULT_SITE, create_app, read_site_config,
+    BASE_CATEGORIES, DEFAULT_SITE, FEATURES, DEPARTMENTS, create_app, read_site_config,
     replace_site_config, validate_site,
 )
 
@@ -76,8 +77,8 @@ class CampusFixTests(unittest.TestCase):
             "theme": current["theme"],
             "announcement": current["announcement"],
             "new_category": "",
-            "highlight_high_priority": current["highlight_high_priority"],
-            "show_analytics": current["show_analytics"],
+            **{field: current[field] for field in FEATURES},
+            "overdue_hours": current["overdue_hours"],
         }
 
     def remote_file(self, site=None):
@@ -147,6 +148,96 @@ class CampusFixTests(unittest.TestCase):
     def test_empty_title(self):
         response = self.post("/api/complaints", {**self.valid, "title": " "})
         self.assertEqual(response.status_code, 400)
+
+    def test_admin_dashboard_has_no_registration_form(self):
+        response = self.client.get("/")
+        self.assertNotIn(b'id="complaint-form"', response.data)
+        self.assertIn(b"Deployment centre", response.data)
+
+    def test_update_priority_category_department_and_notes(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        config["categories"].append("Water Supply")
+        with patch("app.read_site_config", return_value=config):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        client = app.test_client()
+        self.login(client)
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        response = client.patch(f"/api/complaints/{row['id']}", json={
+            "priority": "Low", "category": "Water Supply", "department": "Water Maintenance",
+            "resolution_notes": "Inspection booked.", "status": "In progress",
+        }, headers=self.headers(client))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["priority"], "Low")
+        self.assertEqual(response.json["category"], "Water Supply")
+        self.assertEqual(response.json["department"], "Water Maintenance")
+        self.assertEqual(response.json["resolution_notes"], "Inspection booked.")
+        self.assertEqual(response.json["status"], "In progress")
+        invalid = client.patch(f"/api/complaints/{row['id']}", json={"department": "Invalid"},
+                               headers=self.headers(client))
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_demo_seed_once_and_preserves_existing_records(self):
+        self.post("/api/complaints", self.valid)
+        settings = {"TESTING": True, "DATABASE": self.app.config["DATABASE"], "SEED_DEMO_DATA": True}
+        for _ in range(2):
+            app = create_app(settings)
+            client = app.test_client()
+            self.login(client)
+            rows = client.get("/api/complaints").json
+            self.assertEqual(len(rows), 31)
+            self.assertEqual(sum(r["is_demo"] for r in rows), 30)
+            self.assertIn("Broken projector", {r["title"] for r in rows})
+
+    def test_migrate_legacy_database(self):
+        legacy = str(Path(self.temp.name) / "legacy.db")
+        with sqlite3.connect(legacy) as db:
+            db.execute("""CREATE TABLE complaints (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+                category TEXT NOT NULL, priority TEXT NOT NULL, location TEXT NOT NULL,
+                description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute("INSERT INTO complaints(title,category,priority,location,description) VALUES (?,?,?,?,?)",
+                       ("Existing issue", "Other", "Low", "Block A", "Existing record"))
+        app = create_app({"TESTING": True, "DATABASE": legacy, "SEED_DEMO_DATA": True})
+        client = app.test_client()
+        self.login(client)
+        rows = client.get("/api/complaints").json
+        existing = next(r for r in rows if r["title"] == "Existing issue")
+        self.assertEqual(len(rows), 31)
+        self.assertEqual(existing["is_demo"], 0)
+        self.assertEqual(existing["department"], "Unassigned")
+
+    def test_csv_export_authentication_and_formula_sanitizing(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        with patch("app.read_site_config", return_value=config):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        self.assertEqual(app.test_client().get("/api/complaints/export").status_code, 401)
+        client = app.test_client()
+        self.login(client)
+        client.post("/api/complaints", json={**self.valid, "title": "=1+1"}, headers=self.headers(client))
+        response = client.get("/api/complaints/export")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"resolution_notes", response.data)
+        self.assertIn(b"'=1+1", response.data)
+
+    def test_disabled_features_cannot_be_modified(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        config.update(department_assignment=False, resolution_notes=False, csv_export=False)
+        with patch("app.read_site_config", return_value=config):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        client = app.test_client()
+        self.login(client)
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        for data in ({"department": "IT Support"}, {"resolution_notes": "Note"}):
+            response = client.patch(f"/api/complaints/{row['id']}", json=data, headers=self.headers(client))
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(client.get("/api/complaints/export").status_code, 403)
+
+    def test_sla_validation(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        for value in (0, 721, True, "72"):
+            with self.assertRaises(ValueError):
+                validate_site({**config, "overdue_hours": value})
 
     def test_update_status(self):
         complaint_id = self.post("/api/complaints", self.valid).json["id"]
@@ -231,6 +322,8 @@ class CampusFixTests(unittest.TestCase):
         current = self.site()
         payload = self.deploy_payload()
         payload["show_analytics"] = not current["show_analytics"]
+        payload["department_performance"] = not current["department_performance"]
+        payload["overdue_hours"] = 48 if current["overdue_hours"] != 48 else 72
         payload["highlight_high_priority"] = not current["highlight_high_priority"]
         # The test also works after multiple administrator-triggered releases.
         new_category = next(
@@ -251,6 +344,8 @@ class CampusFixTests(unittest.TestCase):
         updated_html = base64.b64decode(body["content"]).decode()
         deployed = read_site_config(updated_html)
         self.assertEqual(deployed["show_analytics"], payload["show_analytics"])
+        self.assertEqual(deployed["department_performance"], payload["department_performance"])
+        self.assertEqual(deployed["overdue_hours"], payload["overdue_hours"])
         self.assertEqual(deployed["highlight_high_priority"], payload["highlight_high_priority"])
         if payload["new_category"]:
             self.assertIn(new_category, deployed["categories"])

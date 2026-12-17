@@ -1,419 +1,1026 @@
 "use strict";
 
-const $ = (id) => document.getElementById(id);
-
-let complaints = [];
+const $ = id => document.getElementById(id);
 
 const statuses = ["Pending", "In progress", "Resolved"];
+const priorities = ["Low", "Medium", "High"];
 
-const highlightHigh =
-  document.body.classList.contains("highlight-high");
+const pages = [
+  "overview",
+  "complaints",
+  "analytics",
+  "settings",
+  "deployment"
+];
 
-const deployedCategories = [
-  ...$("category-filter").options
-]
-  .map(option => option.value)
-  .filter(Boolean);
+const flagNames = [
+  "highlight_high_priority",
+  "show_analytics",
+  "department_assignment",
+  "resolution_notes",
+  "overdue_tracking",
+  "csv_export",
+  "urgent_first",
+  "department_performance"
+];
 
-function urgent(row) {
-  return row.priority === "High" &&
-         row.status !== "Resolved";
+let complaints = [];
+let site = null;
+let departments = [];
+let currentPage = 1;
+let watcher = null;
+let saving = false;
+
+const pageSize = 8;
+
+// DOM utility functions
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+
+  if (cls) {
+    node.className = cls;
+  }
+
+  return node;
 }
 
-function element(tag, text, cls) {
-  const el = document.createElement(tag);
-
-  if (text !== undefined) el.textContent = text;
-  if (cls) el.className = cls;
-
-  return el;
+function set(id, value) {
+  if ($(id)) {
+    $(id).textContent = value;
+  }
 }
 
-function message(text, error = false) {
-  $("message").textContent = text;
-  $("message").className = error ? "error" : "";
+function message(value, error = false) {
+  set("message", value);
+
+  $("message").className =
+    error ? "error" : "success";
 }
 
-// API communication
+// Sidebar navigation
+
+function navigate() {
+  const name = location.hash.slice(1);
+
+  const active = pages.includes(name)
+    ? name
+    : "overview";
+
+  for (const p of pages) {
+    $(p).hidden = p !== active;
+  }
+
+  document.querySelectorAll("[data-nav]").forEach(link => {
+    const selected = link.hash === "#" + active;
+
+    link.classList.toggle("active", selected);
+
+    if (selected) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  });
+}
+
+window.addEventListener("hashchange", navigate);
+
+navigate();
+
+// API communication and CSRF protection
 
 async function api(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
+
   const headers = new Headers(options.headers || {});
 
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+  if (!["GET", "HEAD"].includes(method)) {
     headers.set(
       "X-CSRF-Token",
-      document.querySelector('meta[name="csrf-token"]').content
+      document.querySelector(
+        'meta[name="csrf-token"]'
+      ).content
     );
   }
 
   const response = await fetch(path, {
     ...options,
-    headers
+    headers,
+    cache: "no-store"
   });
 
-  if (response.status === 401 && path !== "/api/deploy") {
-    window.location.assign("/");
-    throw new Error(
-      "Administrator session expired. Sign in again."
-    );
+  let data = {};
+
+  try {
+    data = await response.json();
+  } catch (_) {}
+
+  if (
+    response.status === 401 &&
+    path !== "/api/deploy"
+  ) {
+    location.assign("/");
+
+    throw Error("Sign in again.");
   }
 
   if (!response.ok) {
-    let data = {};
-
-    try {
-      data = await response.json();
-    } catch (_) {}
-
-    throw new Error(
-      data.error || "Request failed (" + response.status + ")."
+    throw Error(
+      data.error ||
+      "Request failed (" + response.status + ")"
     );
   }
 
-  return response.json();
+  return data;
 }
 
-// Category analytics
+// Priority and overdue tracking
 
-function renderAnalytics() {
-  const container = $("analytics-rows");
+function urgent(row) {
+  return (
+    row.status !== "Resolved" &&
+    row.priority === "High"
+  );
+}
 
-  if (!container) return;
+function timestamp(row) {
+  return Date.parse(
+    String(row.created_at).replace(" ", "T") + "Z"
+  );
+}
 
-  const counts = new Map(
-    deployedCategories.map(category => [category, 0])
+function overdue(row) {
+  return (
+    site.overdue_tracking &&
+    row.status !== "Resolved" &&
+    Date.now() - timestamp(row) >
+      site.overdue_hours * 3600000
+  );
+}
+
+// Populate filter options
+
+function fillOptions(select, values) {
+  const previous = select.value;
+  const first = select.options[0];
+
+  select.replaceChildren(first);
+
+  for (const value of values) {
+    const option = el("option", value);
+
+    option.value = value;
+
+    select.append(option);
+  }
+
+  if (values.includes(previous)) {
+    select.value = previous;
+  }
+}
+
+// Dashboard overview
+
+function overview() {
+  const resolved = complaints.filter(
+    x => x.status === "Resolved"
+  ).length;
+
+  set("total", complaints.length);
+
+  set(
+    "pending",
+    complaints.filter(
+      x => x.status === "Pending"
+    ).length
   );
 
-  for (const row of complaints) {
-    counts.set(
-      row.category,
-      (counts.get(row.category) || 0) + 1
+  set(
+    "progress",
+    complaints.filter(
+      x => x.status === "In progress"
+    ).length
+  );
+
+  set("resolved", resolved);
+
+  const rate = complaints.length
+    ? Math.round(100 * resolved / complaints.length)
+    : 0;
+
+  set("resolution-rate", rate + "%");
+
+  $("resolution-bar").value = rate;
+
+  set(
+    "overdue-count",
+    site.overdue_tracking
+      ? complaints.filter(overdue).length
+      : "Disabled"
+  );
+
+  set(
+    "demo-count",
+    complaints.filter(x => x.is_demo).length
+  );
+
+  const list = complaints
+    .filter(urgent)
+    .sort((a, b) => timestamp(a) - timestamp(b));
+
+  set("urgent-count", list.length);
+
+  const queue = $("urgent-list");
+
+  queue.replaceChildren();
+
+  for (const row of list.slice(0, 5)) {
+    const item = el(
+      "div",
+      undefined,
+      "urgent-row"
+    );
+
+    item.append(
+      el("strong", row.title),
+
+      el(
+        "small",
+        "#" + row.id +
+        " · " + row.location +
+        " · " + row.status
+      )
+    );
+
+    queue.append(item);
+  }
+
+  if (!list.length) {
+    queue.append(
+      el(
+        "p",
+        "No unresolved high-priority complaints.",
+        "muted"
+      )
     );
   }
+}
+
+// Analytics chart rendering
+
+function chart(container, entries, max) {
+  if (!container) return;
 
   container.replaceChildren();
 
-  for (const [category, count] of counts) {
-    const line = element("div", undefined, "analytics-row");
-    const bar = element("progress");
+  for (const [name, count, value] of entries) {
+    const row = el(
+      "div",
+      undefined,
+      "analytics-row"
+    );
 
-    bar.max = Math.max(complaints.length, 1);
+    const bar = el("progress");
+
+    bar.max = Math.max(max, 1);
     bar.value = count;
 
     bar.setAttribute(
       "aria-label",
-      category + ": " + count + " complaints"
+      name + " " + value
     );
 
-    line.append(
-      element("span", category),
+    row.append(
+      el("span", name),
       bar,
-      element("strong", String(count))
+      el("strong", value)
     );
 
-    container.append(line);
+    container.append(row);
   }
 }
 
-// Application health monitoring
+// Category and department analytics
 
-async function checkHealth() {
+function analytics() {
+  const categories = [
+    ...new Set([
+      ...site.categories,
+      ...complaints.map(x => x.category)
+    ])
+  ];
+
+  const counts = categories.map(c => {
+    const n = complaints.filter(
+      x => x.category === c
+    ).length;
+
+    return [c, n, String(n)];
+  });
+
+  chart(
+    $("analytics-rows"),
+    counts,
+    Math.max(...counts.map(x => x[1]), 1)
+  );
+
+  const teams = departments.map(d => {
+    const rows = complaints.filter(
+      x => x.department === d
+    );
+
+    const n = rows.filter(
+      x => x.status === "Resolved"
+    ).length;
+
+    return [
+      d,
+      rows.length
+        ? Math.round(n / rows.length * 100)
+        : 0,
+
+      n + "/" + rows.length
+    ];
+  });
+
+  chart($("department-rows"), teams, 100);
+}
+
+// Save complaint modifications
+
+async function saveField(row, field, value, control) {
+  if (saving) return;
+
+  saving = true;
+
+  const controls = [
+    ...$("complaint-list").querySelectorAll(
+      "select,textarea,button"
+    )
+  ];
+
+  controls.forEach(item => {
+    item.disabled = true;
+  });
+
   try {
-    const data = await api("/health", {
-      cache: "no-store"
-    });
+    const updated = await api(
+      "/api/complaints/" + row.id,
+      {
+        method: "PATCH",
 
-    if (data.status !== "ok") {
-      throw new Error("Unhealthy");
+        headers: {
+          "Content-Type": "application/json"
+        },
+
+        body: JSON.stringify({
+          [field]: value
+        })
+      }
+    );
+
+    const index = complaints.findIndex(
+      x => x.id === row.id
+    );
+
+    if (index !== -1) {
+      complaints[index] = updated;
     }
 
-    $("health").textContent = "● System online";
+    message(
+      "Complaint #" + row.id + " updated."
+    );
+
+    render();
+
+  } catch (error) {
+    message(error.message, true);
 
     if (
-      String(data.version) !==
-        $("app-version").textContent.trim() &&
-      !releaseWatcher
+      control &&
+      control.tagName === "SELECT"
     ) {
-      window.location.reload();
+      control.value = row[field];
     }
 
-    $("health").className = "health";
+  } finally {
+    saving = false;
 
-  } catch (_) {
-    $("health").textContent = "● Service unavailable";
-    $("health").className = "health offline";
+    controls.forEach(item => {
+      item.disabled = false;
+    });
   }
 }
 
-// Dashboard and complaint rendering
+// Editable complaint controls
 
-function render() {
-  $("total").textContent = complaints.length;
+function control(row, field, name, choices) {
+  const label = el("label", name);
+  const select = el("select");
 
-  $("pending").textContent = complaints.filter(
-    x => x.status === "Pending"
-  ).length;
+  for (const value of choices) {
+    const option = el("option", value);
 
-  $("progress").textContent = complaints.filter(
-    x => x.status === "In progress"
-  ).length;
-
-  $("resolved").textContent = complaints.filter(
-    x => x.status === "Resolved"
-  ).length;
-
-  renderAnalytics();
-
-  const categorySelect = $("category-filter");
-
-  const known = new Set(
-    [...categorySelect.options].map(
-      option => option.value
-    )
-  );
-
-  for (const category of new Set(
-    complaints.map(row => row.category)
-  )) {
-    if (!known.has(category)) {
-      const option = element("option", category);
-      option.value = category;
-      categorySelect.append(option);
-    }
-  }
-
-  const statusFilter = $("status-filter").value;
-  const categoryFilter = $("category-filter").value;
-
-  const rows = complaints.filter(
-    x =>
-      (!statusFilter || x.status === statusFilter) &&
-      (!categoryFilter || x.category === categoryFilter)
-  );
-
-  if (highlightHigh) {
-    rows.sort(
-      (a, b) => Number(urgent(b)) - Number(urgent(a))
-    );
-  }
-
-  const container = $("complaints");
-  container.replaceChildren();
-
-  if (!rows.length) {
-    container.append(
-      element(
-        "p",
-        "No matching complaints. Register a campus issue to get started.",
-        "empty"
-      )
-    );
-
-    return;
-  }
-
-  for (const row of rows) {
-    const card = element(
-      "article",
-      undefined,
-      "issue" +
-        (highlightHigh && urgent(row)
-          ? " urgent-issue"
-          : "")
-    );
-
-    const head = element(
-      "div",
-      undefined,
-      "issue-heading"
-    );
-
-    const badgeClass =
-      highlightHigh && urgent(row)
-        ? "high"
-        : row.priority === "High"
-        ? "neutral"
-        : row.priority.toLowerCase();
-
-    head.append(
-      element("h3", row.title),
-      element(
-        "span",
-        row.priority + " priority",
-        "pill " + badgeClass
-      )
-    );
-
-    const meta = element(
-      "p",
-      row.category + " · " + row.location,
-      "muted"
-    );
-
-    const description = element("p", row.description);
-
-const bottom = element(
-  "div",
-  undefined,
-  "issue-bottom"
-);
-
-function createControl(labelText, field, options) {
-  const label = element("label", labelText);
-  const select = element("select");
-
-  for (const value of options) {
-    const option = element("option", value);
     option.value = value;
+
     select.append(option);
   }
 
   select.value = row[field];
 
-  select.addEventListener("change", async () => {
-    select.disabled = true;
-
-    try {
-      await api("/api/complaints/" + row.id, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          [field]: select.value
-        })
-      });
-
-      message(labelText + " updated successfully.");
-
-      await load();
-
-    } catch (error) {
-      message(error.message, true);
-      select.value = row[field];
-      select.disabled = false;
-    }
+  select.addEventListener("change", () => {
+    saveField(
+      row,
+      field,
+      select.value,
+      select
+    );
   });
 
   label.append(select);
+
   return label;
 }
 
-bottom.append(
-  element("small", "#" + row.id),
-  createControl("Status", "status", statuses),
-  createControl("Priority", "priority", [
-    "Low",
-    "Medium",
-    "High"
-  ]),
-  createControl("Category", "category", [
-    ...new Set([...deployedCategories, row.category])
-  ])
-);
-    container.append(card);
-  }
-}
+// Render an individual complaint card
 
-// Load complaints from SQLite through Flask
+function complaintCard(row) {
+  const card = el(
+    "article",
+    undefined,
+    "issue" +
+    (
+      site.highlight_high_priority && urgent(row)
+        ? " urgent-issue"
+        : ""
+    )
+  );
 
-async function load() {
-  try {
-    complaints = await api("/api/complaints", {
-      cache: "no-store"
-    });
+  const head = el(
+    "div",
+    undefined,
+    "issue-heading"
+  );
 
-    render();
+  const text = el("div");
 
-  } catch (err) {
-    $("complaints").replaceChildren(
-      element("p", err.message, "empty")
+  const tags = el(
+    "div",
+    undefined,
+    "tags"
+  );
+
+  text.append(
+    el(
+      "small",
+      "CF-" + String(row.id).padStart(3, "0")
+    ),
+
+    el("h3", row.title)
+  );
+
+  tags.append(
+    el(
+      "span",
+      row.priority + " priority",
+      "pill " + row.priority.toLowerCase()
+    ),
+
+    el(
+      "span",
+      row.status,
+      "pill " +
+      (
+        row.status === "Resolved"
+          ? "resolved"
+          : ""
+      )
+    )
+  );
+
+  if (overdue(row)) {
+    tags.append(
+      el("span", "Overdue", "pill overdue")
     );
   }
 
-  checkHealth();
+  if (row.is_demo) {
+    tags.append(
+      el("span", "Demo", "pill demo")
+    );
+  }
+
+  head.append(text, tags);
+
+  const meta = el(
+    "p",
+    row.location +
+    " · " + row.category +
+    " · " + row.department,
+    "muted"
+  );
+
+  const description = el(
+    "p",
+    row.description
+  );
+
+  const controls = el(
+    "div",
+    undefined,
+    "controls"
+  );
+
+  controls.append(
+    control(
+      row,
+      "status",
+      "Status",
+      statuses
+    ),
+
+    control(
+      row,
+      "priority",
+      "Priority",
+      priorities
+    ),
+
+    control(
+      row,
+      "category",
+      "Category",
+      [
+        ...new Set([
+          ...site.categories,
+          row.category
+        ])
+      ]
+    )
+  );
+
+  if (site.department_assignment) {
+    controls.append(
+      control(
+        row,
+        "department",
+        "Department",
+        departments
+      )
+    );
+  }
+
+  card.append(
+    head,
+    meta,
+    description,
+
+    el(
+      "small",
+      "Received " + row.created_at + " UTC"
+    ),
+
+    controls
+  );
+
+  // Resolution notes feature
+
+  if (site.resolution_notes) {
+    const notes = el(
+      "label",
+      "Resolution notes",
+      "notes"
+    );
+
+    const input = el("textarea");
+
+    const button = el(
+      "button",
+      "Save notes",
+      "secondary"
+    );
+
+    input.value = row.resolution_notes || "";
+    input.rows = 2;
+    input.maxLength = 1000;
+
+    button.type = "button";
+
+    button.addEventListener("click", () => {
+      saveField(
+        row,
+        "resolution_notes",
+        input.value,
+        button
+      );
+    });
+
+    notes.append(input, button);
+
+    card.append(notes);
+  }
+
+  return card;
 }
 
-// Dashboard filters
+// Search, filters and sorting
 
-$("status-filter").addEventListener("change", render);
+function filtered() {
+  const q = $("search")
+    .value
+    .trim()
+    .toLowerCase();
 
-$("category-filter").addEventListener("change", render);
+  const fields = [
+    "status",
+    "category",
+    "priority",
+    "department",
+    "location"
+  ];
+
+  const rows = complaints.filter(row => {
+    const text = [
+      row.id,
+      row.title,
+      row.description,
+      row.location,
+      row.category,
+      row.department
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    return (
+      (!q || text.includes(q)) &&
+
+      fields.every(
+        field =>
+          !$(field + "-filter").value ||
+          row[field] ===
+            $(field + "-filter").value
+      ) &&
+
+      (
+        !$("overdue-filter")?.checked ||
+        overdue(row)
+      )
+    );
+  });
+
+  const sort = $("sort").value;
+
+  rows.sort((a, b) => {
+    if (sort === "oldest") {
+      return (
+        timestamp(a) - timestamp(b) ||
+        a.id - b.id
+      );
+    }
+
+    if (sort === "urgent") {
+      const rank = row =>
+        row.status === "Resolved"
+          ? -1
+          : priorities.indexOf(row.priority);
+
+      return (
+        rank(b) - rank(a) ||
+
+        Number(overdue(b)) -
+        Number(overdue(a)) ||
+
+        timestamp(a) - timestamp(b) ||
+
+        a.id - b.id
+      );
+    }
+
+    return (
+      timestamp(b) - timestamp(a) ||
+      b.id - a.id
+    );
+  });
+
+  return rows;
+}
+
+// Render dashboard and complaint list
+
+function render() {
+  if (!site) return;
+
+  overview();
+  analytics();
+
+  fillOptions(
+    $("location-filter"),
+    [
+      ...new Set(
+        complaints.map(x => x.location)
+      )
+    ].sort()
+  );
+
+  fillOptions(
+    $("category-filter"),
+    [
+      ...new Set([
+        ...site.categories,
+        ...complaints.map(x => x.category)
+      ])
+    ]
+  );
+
+  const rows = filtered();
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(rows.length / pageSize)
+  );
+
+  currentPage = Math.min(
+    currentPage,
+    totalPages
+  );
+
+  const list = $("complaint-list");
+
+  list.replaceChildren();
+
+  for (
+    const row of rows.slice(
+      (currentPage - 1) * pageSize,
+      currentPage * pageSize
+    )
+  ) {
+    list.append(complaintCard(row));
+  }
+
+  if (!rows.length) {
+    list.append(
+      el(
+        "p",
+        "No matching complaints.",
+        "empty"
+      )
+    );
+  }
+
+  set(
+    "result-count",
+    rows.length + " matching complaints"
+  );
+
+  set(
+    "page-count",
+    "Page " + currentPage + " of " + totalPages
+  );
+
+  $("previous").disabled =
+    currentPage <= 1;
+
+  $("next").disabled =
+    currentPage >= totalPages;
+}
+
+// Load complaints and deployed settings
+
+async function load() {
+  try {
+    const [config, rows] = await Promise.all([
+      api("/api/site"),
+      api("/api/complaints")
+    ]);
+
+    site = config.site;
+    departments = config.departments;
+    complaints = rows;
+
+    render();
+
+  } catch (error) {
+    message(error.message, true);
+  }
+}
+
+// Filter event listeners
+
+for (const id of [
+  "search",
+  "status-filter",
+  "category-filter",
+  "priority-filter",
+  "department-filter",
+  "location-filter",
+  "sort",
+  "overdue-filter"
+]) {
+  $(id)?.addEventListener(
+    id === "search" ? "input" : "change",
+    () => {
+      currentPage = 1;
+
+      render();
+    }
+  );
+}
+
+// Clear all filters
+
+$("clear-filters").addEventListener("click", () => {
+  for (const id of [
+    "search",
+    "status-filter",
+    "category-filter",
+    "priority-filter",
+    "department-filter",
+    "location-filter"
+  ]) {
+    $(id).value = "";
+  }
+
+  if ($("overdue-filter")) {
+    $("overdue-filter").checked = false;
+  }
+
+  $("sort").value =
+    site?.urgent_first
+      ? "urgent"
+      : "newest";
+
+  currentPage = 1;
+
+  render();
+});
+
+// Pagination
+
+$("previous").addEventListener("click", () => {
+  currentPage--;
+
+  render();
+});
+
+$("next").addEventListener("click", () => {
+  currentPage++;
+
+  render();
+});
 
 $("refresh").addEventListener("click", load);
 
 // Administrator deployment management
 
-const deployForm = $("deployment-form");
+const form = $("deployment-form");
 
-const deployButton =
-  deployForm.querySelector("button[type=submit]");
+const submit = form.querySelector(
+  "button[type=submit]"
+);
 
-const commitLink = $("commit-link");
+function releaseMessage(text, error = false) {
+  set("deploy-message", text);
 
-let releaseWatcher = null;
+  $("deploy-message").className =
+    error ? "error" : "success";
 
-function deployMessage(text, kind = "") {
-  $("deploy-message").textContent = text;
-  $("deploy-message").className = kind;
+  set("release-state", text);
 }
 
-// Monitor the new deployed version
+// GitHub commit tracking
 
-function watchDeployment(commit) {
-  if (releaseWatcher) {
-    clearInterval(releaseWatcher);
+function recordCommit(commit) {
+  set(
+    "release-commit",
+    commit.slice(0, 12)
+  );
+
+  $("commit-link").href =
+    "https://github.com/Bhoomika023/campusfix/commit/" +
+    commit;
+
+  $("commit-link").hidden = false;
+}
+
+function stopWatching() {
+  if (watcher !== null) {
+    clearInterval(watcher);
   }
 
-  const started = Date.now();
+  watcher = null;
+}
+
+// Application health monitoring
+
+async function health() {
+  try {
+    const result = await api("/health");
+
+    if (result.status !== "ok") {
+      throw Error("Unhealthy");
+    }
+
+    set("health", "● System online");
+
+    $("health").className = "health";
+
+    set("release-health", "Healthy");
+
+    set(
+      "release-version",
+      result.version
+    );
+
+    if (
+      watcher === null &&
+
+      String(result.version) !==
+        $("app-version").textContent.trim()
+    ) {
+      location.reload();
+    }
+
+  } catch (_) {
+    set(
+      "health",
+      "● Service unavailable"
+    );
+
+    $("health").className =
+      "health offline";
+
+    set(
+      "release-health",
+      "Unavailable"
+    );
+  }
+}
+
+// Monitor Jenkins deployment using the live version
+
+function watch(commit) {
+  stopWatching();
+
+  const start = Date.now();
 
   let checking = false;
 
-  releaseWatcher = setInterval(async () => {
-    if (Date.now() - started > 15 * 60 * 1000) {
-      clearInterval(releaseWatcher);
+  watcher = setInterval(async () => {
+    if (
+      Date.now() - start >
+      15 * 60 * 1000
+    ) {
+      stopWatching();
 
-      deployButton.disabled = false;
+      submit.disabled = false;
 
-      deployMessage(
-        "Deployment has not been confirmed. Check Jenkins before retrying.",
-        "error"
+      releaseMessage(
+        "Not confirmed after 15 minutes. " +
+        "Check Jenkins before retrying.",
+        true
       );
 
       return;
     }
 
-    if (checking) return;
+    if (checking) {
+      return;
+    }
 
     checking = true;
 
     try {
-      const health = await api("/health", {
-        cache: "no-store"
-      });
+      const h = await api("/health");
 
-      const version = String(
-        health.version || ""
+      const ver = String(
+        h.version || ""
       ).toLowerCase();
 
       if (
-        health.status === "ok" &&
-        /^[0-9a-f]{7,40}$/.test(version) &&
-        commit.toLowerCase().startsWith(version)
-      ) {
-        clearInterval(releaseWatcher);
+        h.status === "ok" &&
 
-        deployMessage(
-          "New release is healthy. Reloading; sign in to view the updated dashboard...",
-          "success"
+        /^[a-f0-9]{7,40}$/.test(ver) &&
+
+        commit.toLowerCase().startsWith(ver)
+      ) {
+        stopWatching();
+
+        releaseMessage(
+          "New release is healthy. " +
+          "Sign in again after reload."
         );
 
-        window.location.reload();
+        location.reload();
       }
 
     } catch (_) {
-      // The container may briefly be unavailable during deployment.
+      // The application may temporarily be
+      // unavailable during container replacement.
 
     } finally {
       checking = false;
@@ -422,20 +1029,18 @@ function watchDeployment(commit) {
   }, 5000);
 }
 
-// Save configuration and trigger CI/CD pipeline
+// Save administrator settings and trigger CI/CD
 
-deployForm.addEventListener("submit", async event => {
+form.addEventListener("submit", async event => {
   event.preventDefault();
 
-  deployButton.disabled = true;
+  submit.disabled = true;
 
-  commitLink.hidden = true;
-
-  deployMessage(
-    "Submitting approved configuration to GitHub..."
+  releaseMessage(
+    "Submitting configuration to GitHub..."
   );
 
-  const fields = deployForm.elements;
+  const fields = form.elements;
 
   const payload = {
     admin_key: fields.admin_key.value,
@@ -448,69 +1053,125 @@ deployForm.addEventListener("submit", async event => {
 
     new_category: fields.new_category.value,
 
-    highlight_high_priority:
-      fields.highlight_high_priority.checked,
-
-    show_analytics:
-      fields.show_analytics.checked
+    overdue_hours: Number(
+      fields.overdue_hours.value
+    )
   };
 
+  // All eight deployable feature settings
+
+  for (const field of flagNames) {
+    payload[field] = fields[field].checked;
+  }
+
   try {
-    const result = await api("/api/deploy", {
-      method: "POST",
+    const result = await api(
+      "/api/deploy",
+      {
+        method: "POST",
 
-      headers: {
-        "Content-Type": "application/json"
-      },
+        headers: {
+          "Content-Type": "application/json"
+        },
 
-      body: JSON.stringify(payload)
-    });
+        body: JSON.stringify(payload)
+      }
+    );
 
     if (result.status === "unchanged") {
-      deployMessage(result.message);
+      releaseMessage(result.message);
 
-      deployButton.disabled = false;
+      submit.disabled = false;
 
       return;
     }
 
     if (
       result.status !== "committed" ||
-      !/^[0-9a-f]{40}$/i.test(result.commit)
+
+      !(/^[a-f0-9]{40}$/i.test(result.commit))
     ) {
-      throw new Error(
-        "Deployment response was unexpected. Check GitHub before retrying."
+      throw Error(
+        "Unexpected deployment response; " +
+        "check GitHub."
       );
     }
 
-    commitLink.href =
-      "https://github.com/Bhoomika023/campusfix/commit/" +
-      result.commit;
+    recordCommit(result.commit);
 
-    commitLink.hidden = false;
+    try {
+      sessionStorage.setItem(
+        "campusfix-requested-release",
+        result.commit
+      );
 
-    deployMessage(
-      "GitHub commit " +
-      result.commit.slice(0, 12) +
-      " created. Waiting for Jenkins, tests and Docker deployment...",
-      "success"
+    } catch (_) {}
+
+    releaseMessage(
+      "Committed to GitHub. Waiting for " +
+      "Jenkins and container deployment."
     );
 
-    watchDeployment(result.commit);
+    watch(result.commit);
+
+    location.hash = "deployment";
 
   } catch (error) {
-    deployMessage(error.message, "error");
+    releaseMessage(
+      error.message,
+      true
+    );
 
-    deployButton.disabled = false;
+    submit.disabled = false;
 
   } finally {
     fields.admin_key.value = "";
+
     payload.admin_key = "";
   }
 });
 
-// Initialize dashboard
+// Restore last requested release in this browser
+
+try {
+  const commit = sessionStorage.getItem(
+    "campusfix-requested-release"
+  );
+
+  if (
+    commit &&
+    /^[a-f0-9]{40}$/i.test(commit)
+  ) {
+    recordCommit(commit);
+
+    const version = $("app-version")
+      .textContent
+      .trim()
+      .toLowerCase();
+
+    if (
+      /^[a-f0-9]{7,40}$/.test(version) &&
+
+      commit.toLowerCase().startsWith(version)
+    ) {
+      releaseMessage(
+        "Requested release is running."
+      );
+
+    } else {
+      releaseMessage(
+        "Previous request recorded. " +
+        "Check Jenkins for its outcome."
+      );
+    }
+  }
+
+} catch (_) {}
+
+// Initialize the professional dashboard
 
 load();
 
-setInterval(checkHealth, 15000);
+health();
+
+setInterval(health, 15000);

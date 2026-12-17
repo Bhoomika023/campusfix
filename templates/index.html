@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ site.name }} | CampusFix support</title>
+  <title>{{ site.name }} | CampusFix administration</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=version) }}">
   {% if authenticated %}
   <meta name="csrf-token" content="{{ csrf_token }}">
@@ -12,94 +12,117 @@
   {% endif %}
 </head>
 <body class="theme-{{ site.theme }}{% if site.highlight_high_priority %} highlight-high{% endif %}">
-  {% if not authenticated %}
-  <main class="login-page">
-    <section class="panel login-panel">
-      <span class="logo login-logo">CF</span>
-      <h1>CampusFix Admin</h1>
-      <p class="muted">Sign in to manage campus issues, application features and deployments.</p>
-      {% if login_error %}<p class="login-error" role="alert">{{ login_error }}</p>{% endif %}
-      <form method="post" action="{{ url_for('login') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>Administrator deployment key<input name="admin_key" type="password" autocomplete="current-password" maxlength="128" required autofocus></label>
-        <button type="submit" class="primary">Sign in</button>
-      </form>
-      <p class="muted">Deployed version: <code>{{ version }}</code></p>
-    </section>
-  </main>
-  {% else %}
-  <header>
-    <div class="brand"><span class="logo">CF</span><div><strong>{{ site.name }}</strong><small>Campus administration</small></div></div>
-    <nav aria-label="Main navigation"><a href="#dashboard">Dashboard</a><a href="#deploy">Manage features</a></nav>
-    <div class="system"><span id="health" class="health">Checking service…</span><small>Deployed version <code id="app-version">{{ version }}</code></small><form action="{{ url_for('logout') }}" method="post" class="logout-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="logout-button" type="submit">Sign out</button></form></div>
-  </header>
-  <main id="dashboard">
-    <div class="intro">
-      <div><p class="eyebrow">Administration</p><h1>Campus operations dashboard</h1><p>{{ site.announcement }}</p></div>
+{% if not authenticated %}
+<main class="login-page">
+  <section class="login-panel panel">
+    <span class="logo">CF</span>
+    <p class="eyebrow">Administration console</p>
+    <h1>CampusFix Admin</h1>
+    <p class="muted">Sign in to manage complaints and releases.</p>
+    {% if login_error %}<p class="error" role="alert">{{ login_error }}</p>{% endif %}
+    <form method="post" action="{{ url_for('login') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Administrator key<input type="password" name="admin_key" autocomplete="current-password" maxlength="128" required autofocus></label>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+    <p class="muted">Release <code>{{ version }}</code></p>
+  </section>
+</main>
+{% else %}
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">CF</span><div><strong>CampusFix</strong><small>Administration</small></div></div>
+    <nav aria-label="Administration navigation">
+      <a href="#overview" data-nav>Overview</a>
+      <a href="#complaints" data-nav>Complaints</a>
+      <a href="#analytics" data-nav>Analytics</a>
+      <a href="#settings" data-nav>Feature settings</a>
+      <a href="#deployment" data-nav>Deployment centre</a>
+    </nav>
+    <div class="sidebar-footer"><span class="health" id="health">Checking service…</span><small>Release <code id="app-version">{{ version }}</code></small>
+      <form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="logout">Sign out</button></form>
     </div>
-    <section class="stats" aria-label="Complaint statistics">
-      <article><span>Total complaints</span><strong id="total">0</strong></article>
-      <article class="pending"><span>Pending</span><strong id="pending">0</strong></article>
-      <article class="progress"><span>In progress</span><strong id="progress">0</strong></article>
-      <article class="resolved"><span>Resolved</span><strong id="resolved">0</strong></article>
+  </aside>
+  <main class="main">
+    <header class="topbar"><span>{{ site.name }}</span><span class="account">Administrator <span class="avatar">A</span></span></header>
+    <section class="page" id="overview">
+      <div class="page-title"><div><p class="eyebrow">Campus operations</p><h1>Overview</h1><p>{{ site.announcement }}</p></div><a class="primary" href="#complaints">Manage complaints</a></div>
+      <div class="stats">
+        {% for label, key, style in [('Total complaints','total','total'),('Pending','pending','pending'),('In progress','progress','progress'),('Resolved','resolved','resolved')] %}
+        <article class="metric {{ style }}"><span>{{ label }}</span><strong id="{{ key }}">—</strong></article>
+        {% endfor %}
+      </div>
+      <div class="overview-grid">
+        <section class="panel"><div class="section-heading"><div><h2>Priority queue</h2><p class="muted">Unresolved high-priority issues</p></div><span id="urgent-count" class="pill high">—</span></div><div id="urgent-list"></div></section>
+        <section class="panel"><h2>Operational summary</h2><div class="summary"><span>Resolution rate</span><strong id="resolution-rate">—</strong><progress id="resolution-bar" max="100" value="0"></progress></div>
+          <div class="summary"><span>Overdue complaints</span><strong id="overdue-count">—</strong><small class="muted">Threshold: {{ site.overdue_hours }} hours{% if not site.overdue_tracking %} · Tracking disabled{% endif %}</small></div>
+          <div class="summary"><span>Sample records</span><strong id="demo-count">—</strong><small class="muted">Fictional demonstration records are labelled.</small></div>
+        </section>
+      </div>
     </section>
-
-    {% if site.show_analytics %}
-    <section id="analytics" class="panel analytics">
-      <div class="tracker-head"><div><h2>Category analytics</h2><p class="muted">Live complaint counts by issue category.</p></div><span class="pill low">Enabled</span></div>
-      <div id="analytics-rows" aria-live="polite"><p class="muted">Loading analytics…</p></div>
-    </section>
-    {% endif %}
-
-    <div class="workspace">
-      <section class="panel tracker">
-        <div class="tracker-head"><div><h2>Complaint tracker</h2><p class="muted">Review issues and update their status.</p></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
-        {% if site.highlight_high_priority %}<p class="feature-notice">Unresolved high-priority complaints are highlighted and shown first.</p>{% endif %}
+    <section class="page" id="complaints" hidden>
+      <div class="page-title"><div><p class="eyebrow">Issue management</p><h1>Complaints</h1><p>Review received issues and update their management details.</p></div><div class="actions">{% if site.csv_export %}<a class="secondary" href="{{ url_for('export_complaints') }}">Export CSV</a>{% endif %}<button class="secondary" id="refresh" type="button">Refresh</button></div></div>
+      <section class="panel">
         <div class="filters">
-          <label>Status<select id="status-filter"><option value="">All statuses</option>{% for status in statuses %}<option>{{ status }}</option>{% endfor %}</select></label>
-          <label>Category<select id="category-filter"><option value="">All categories</option>{% for category in categories %}<option>{{ category }}</option>{% endfor %}</select></label>
+          <label class="search">Search<input id="search" type="search" placeholder="Title, ID, location or description"></label>
+          <label>Status<select id="status-filter"><option value="">All statuses</option>{% for item in statuses %}<option>{{ item }}</option>{% endfor %}</select></label>
+          <label>Category<select id="category-filter"><option value="">All categories</option>{% for item in categories %}<option>{{ item }}</option>{% endfor %}</select></label>
+          <label>Priority<select id="priority-filter"><option value="">All priorities</option>{% for item in priorities %}<option>{{ item }}</option>{% endfor %}</select></label>
+          <label>Department<select id="department-filter"><option value="">All departments</option>{% for item in departments %}<option>{{ item }}</option>{% endfor %}</select></label>
+          <label>Location<select id="location-filter"><option value="">All locations</option></select></label>
+          <label>Sort<select id="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option>{% if site.urgent_first %}<option value="urgent" selected>Urgent first</option>{% endif %}</select></label>
+          {% if site.overdue_tracking %}<label class="check"><input id="overdue-filter" type="checkbox"> Overdue only</label>{% endif %}
         </div>
+        <div class="section-heading results"><strong id="result-count">Loading…</strong><button id="clear-filters" class="link-button" type="button">Clear filters</button></div>
         <p id="message" role="status" aria-live="polite"></p>
-        <div id="complaints" class="complaints" aria-live="polite"><p class="muted">Loading complaints…</p></div>
+        <div id="complaint-list" class="complaint-list" aria-live="polite"></div>
+        <div class="pagination"><button id="previous" class="secondary" type="button">Previous</button><span id="page-count"></span><button id="next" class="secondary" type="button">Next</button></div>
       </section>
-    </div>
-
-    <section class="panel deployment" id="deploy">
-      <div class="tracker-head"><div><p class="eyebrow">Release management</p><h2>Deploy dashboard improvements</h2><p class="muted">Commit functional changes to GitHub and trigger the Jenkins CI/CD pipeline.</p></div><a class="secondary" href="http://127.0.0.1:8080/job/CampusFix-CI-CD/" target="_blank" rel="noopener noreferrer">Open Jenkins</a></div>
-      <div class="deployed-features">
-        <div><h3>Available complaint categories</h3><div class="category-list">{% for category in categories %}<span class="pill">{{ category }}</span>{% endfor %}</div></div>
-        <div><h3>Current release features</h3><ul class="feature-list">
-          <li>High-priority highlighting: <strong>{{ 'Enabled' if site.highlight_high_priority else 'Disabled' }}</strong></li>
-          <li>Category analytics: <strong>{{ 'Enabled' if site.show_analytics else 'Disabled' }}</strong></li>
-        </ul></div>
-      </div>
-      <form id="deployment-form">
-        <div class="deployment-fields">
-          <label>Add a complaint category<input name="new_category" maxlength="40" placeholder="e.g. Water Supply"><span class="muted">Existing categories and complaint records are retained.</span></label>
-          <div class="toggles">
-            <label class="check-label"><input type="checkbox" name="highlight_high_priority"{% if site.highlight_high_priority %} checked{% endif %}> Highlight and prioritize unresolved high-priority complaints</label>
-            <label class="check-label"><input type="checkbox" name="show_analytics"{% if site.show_analytics %} checked{% endif %}> Enable category-wise dashboard analytics</label>
-          </div>
-        </div>
-        <details>
-          <summary>Optional appearance settings</summary>
-          <div class="deployment-fields appearance">
-            <label>Site name<input name="name" maxlength="48" value="{{ site.name }}" required></label>
-            <label>Theme<select name="theme">{% for theme in ['blue', 'green', 'purple'] %}<option value="{{ theme }}"{% if theme == site.theme %} selected{% endif %}>{{ theme|capitalize }}</option>{% endfor %}</select></label>
-            <label class="wide">Announcement<input name="announcement" maxlength="240" value="{{ site.announcement }}" required></label>
-          </div>
-        </details>
-        <label>Administrator deployment key<input type="password" name="admin_key" required maxlength="128" autocomplete="off" placeholder="Enter administrator key"></label>
-        <button class="primary" type="submit">Save &amp; deploy changes</button>
-      </form>
-      <div class="deploy-feedback" aria-live="polite">
-        <p id="deploy-message" role="status"></p>
-        <a id="commit-link" hidden href="#" target="_blank" rel="noopener noreferrer">View configuration commit on GitHub</a>
-      </div>
-      <p class="muted">Changes become available after the new image is tested and deployed. Complaint submissions update the database without starting a build.</p>
     </section>
-    <footer>CampusFix · Local educational prototype. Do not enter personal or sensitive information.</footer>
+    <section class="page" id="analytics" hidden>
+      <div class="page-title"><div><p class="eyebrow">Performance</p><h1>Analytics</h1><p>Live metrics derived from the complaint register.</p></div></div>
+      <div class="overview-grid">
+        {% if site.show_analytics %}<section class="panel"><h2>Category analytics</h2><div id="analytics-rows"></div></section>{% endif %}
+        {% if site.department_performance %}<section class="panel"><h2>Department performance</h2><p class="muted">Resolved versus total assigned</p><div id="department-rows"></div></section>{% endif %}
+        {% if not site.show_analytics and not site.department_performance %}<section class="panel"><p>Analytics features are disabled. Enable them in Feature settings and deploy.</p></section>{% endif %}
+      </div>
+    </section>
+    <section class="page" id="settings" hidden>
+      <div class="page-title"><div><p class="eyebrow">Release configuration</p><h1>Feature settings</h1><p>Changes are committed to GitHub and activated after successful deployment.</p></div></div>
+      <form id="deployment-form" class="panel">
+        <h2>Deploy dashboard improvements</h2>
+        <div class="settings-grid">
+          {% for field, detail in features.items() %}
+          <label class="setting"><span><strong>{{ detail[0] }}</strong><small>{{ detail[1] }}</small></span><input type="checkbox" name="{{ field }}"{% if site[field] %} checked{% endif %}></label>
+          {% endfor %}
+        </div>
+        <div class="form-grid">
+          <label>Overdue threshold (hours)<input type="number" name="overdue_hours" min="12" max="720" value="{{ site.overdue_hours }}" required></label>
+          <label>New complaint category<input name="new_category" placeholder="e.g. Water Supply" maxlength="40"></label>
+          <label>Application name<input name="name" value="{{ site.name }}" maxlength="48" required></label>
+          <label>Theme<select name="theme">{% for theme in ['blue','green','purple'] %}<option value="{{ theme }}"{% if site.theme == theme %} selected{% endif %}>{{ theme|capitalize }}</option>{% endfor %}</select></label>
+          <label class="wide">Announcement<input name="announcement" value="{{ site.announcement }}" maxlength="240" required></label>
+          <label class="wide">Administrator key<input name="admin_key" type="password" required maxlength="128" autocomplete="off"></label>
+        </div>
+        <p class="muted">Active categories: {{ categories|join(', ') }}</p>
+        <button class="primary" type="submit">Save &amp; deploy changes</button>
+        <p id="deploy-message" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+    <section class="page" id="deployment" hidden>
+      <div class="page-title"><div><p class="eyebrow">Release management</p><h1>Deployment centre</h1><p>Follow the actual configured CI/CD workflow.</p></div><a class="primary" href="#settings">Configure release</a></div>
+      <div class="overview-grid"><section class="panel"><h2>Running release</h2><dl class="release-detail"><dt>Version</dt><dd id="release-version">{{ version }}</dd><dt>Application health</dt><dd id="release-health">Checking…</dd><dt>Last requested commit</dt><dd id="release-commit">No request in this browser</dd><dt>Deployment state</dt><dd id="release-state">Waiting for a release request</dd></dl><a id="commit-link" hidden class="secondary" href="#" target="_blank" rel="noopener noreferrer">Open GitHub commit</a></section>
+      <section class="panel"><h2>Pipeline tools</h2>
+        <a class="tool-link" href="https://github.com/Bhoomika023/campusfix" target="_blank" rel="noopener noreferrer"><strong>GitHub</strong><small>Source and configuration history</small></a>
+        <a class="tool-link" href="http://127.0.0.1:8080/job/CampusFix-CI-CD/" target="_blank" rel="noopener noreferrer"><strong>Jenkins</strong><small>Actual build stages and test results</small></a>
+        <a class="tool-link" href="https://hub.docker.com/r/bhoomika023/campusfix/tags" target="_blank" rel="noopener noreferrer"><strong>Docker Hub</strong><small>Published application images</small></a>
+        <div class="tool-link"><strong>Slack</strong><small>Check your configured channel for build notifications.</small></div>
+      </section></div>
+      <p class="muted">The dashboard verifies deployment from the live health endpoint. Jenkins provides the actual stage-by-stage status.</p>
+    </section>
+    <footer>CampusFix · Administrator-only educational prototype · No student registration portal</footer>
   </main>
-  {% endif %}
+</div>
+{% endif %}
 </body>
 </html>

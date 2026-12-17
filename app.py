@@ -1,6 +1,8 @@
 import base64
 import binascii
 import copy
+import csv
+import io
 import hashlib
 import hmac
 import json
@@ -11,12 +13,12 @@ import sqlite3
 import threading
 import unicodedata
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Response, Flask, jsonify, redirect, render_template, request, session, url_for
 
 BASE_CATEGORIES = ("Wi-Fi", "Classroom", "Laboratory", "Electricity", "Sanitation", "Other")
 CATEGORIES = BASE_CATEGORIES  # Compatibility for existing imports.
@@ -27,6 +29,25 @@ SECRET_DIR = Path("/run/campusfix-secrets")
 CONFIG_MARKER = re.compile(r"(?m)^<!-- CAMPUSFIX_CONFIG: ([A-Za-z0-9+/=]+) -->\r?$")
 DEPLOY_LOCK = threading.Lock()
 
+DEPARTMENTS = ("Unassigned", "IT Support", "Electrical Maintenance", "Infrastructure",
+               "Housekeeping", "Water Maintenance", "Campus Administration")
+DEPARTMENT_BY_CATEGORY = {
+    "Wi-Fi": "IT Support", "Laboratory": "IT Support",
+    "Classroom": "Infrastructure", "Electricity": "Electrical Maintenance",
+    "Sanitation": "Housekeeping", "Water Supply": "Water Maintenance",
+    "Other": "Campus Administration",
+}
+FEATURES = {
+    "highlight_high_priority": ("Priority highlighting", "Highlight unresolved high-priority issues."),
+    "show_analytics": ("Category analytics", "Display counts by complaint category."),
+    "department_assignment": ("Department assignment", "Assign issues to a responsible team."),
+    "resolution_notes": ("Resolution notes", "Record the action taken on an issue."),
+    "overdue_tracking": ("Overdue tracking", "Flag unresolved complaints past the configured time limit."),
+    "csv_export": ("CSV report export", "Download the complaint register."),
+    "urgent_first": ("Urgent complaints first", "Offer automatic priority-based sorting."),
+    "department_performance": ("Department performance", "Display resolved and open counts by team."),
+}
+
 DEFAULT_SITE = {
     "name": "CampusFix",
     "theme": "blue",
@@ -34,6 +55,13 @@ DEFAULT_SITE = {
     "categories": list(BASE_CATEGORIES),
     "highlight_high_priority": False,
     "show_analytics": False,
+    "department_assignment": True,
+    "resolution_notes": True,
+    "overdue_tracking": True,
+    "csv_export": True,
+    "urgent_first": True,
+    "department_performance": True,
+    "overdue_hours": 72,
 }
 LEGACY_FIELDS = {"name", "theme", "announcement"}
 SITE_FIELDS = set(DEFAULT_SITE)
@@ -51,7 +79,7 @@ def clean_text(value, field, limit):
 
 
 def validate_site(data):
-    if not isinstance(data, dict) or set(data) not in (LEGACY_FIELDS, SITE_FIELDS):
+    if not isinstance(data, dict) or not LEGACY_FIELDS.issubset(data) or not set(data).issubset(SITE_FIELDS):
         raise ValueError("Invalid site configuration fields.")
     # Older deployments contain only name, theme and announcement.
     data = {**copy.deepcopy(DEFAULT_SITE), **data}
@@ -71,10 +99,14 @@ def validate_site(data):
     if not set(BASE_CATEGORIES).issubset(categories):
         raise ValueError("The original complaint categories must be retained.")
     result["categories"] = categories
-    for field in ("highlight_high_priority", "show_analytics"):
+    for field in FEATURES:
         if type(data[field]) is not bool:
             raise ValueError(f"{field} must be true or false.")
         result[field] = data[field]
+    hours = data["overdue_hours"]
+    if type(hours) is not int or not 12 <= hours <= 720:
+        raise ValueError("Overdue time must be 12–720 hours.")
+    result["overdue_hours"] = hours
     return result
 
 
@@ -127,12 +159,85 @@ def github_request(method, token, payload=None):
         return json.loads(response.read(2 * 1024 * 1024))
 
 
+# Fictional educational records only. Seed once per persistent database.
+DEMO_ISSUES = [
+    ("Campus network outage", "Wi-Fi", "Library", "High", "In progress", 5, "Access points are dropping connections."),
+    ("Drinking water unavailable", "Other", "Main Block", "High", "Pending", 5, "Water dispenser is empty.", "Water Maintenance"),
+    ("Computer will not start", "Laboratory", "CSE Lab 2", "High", "Pending", 4, "One workstation fails to boot."),
+    ("Projector image flickers", "Classroom", "Room 204", "Medium", "In progress", 3, "Image disappears intermittently."),
+    ("Loose switchboard cover", "Electricity", "Block A", "High", "Pending", 4, "Cover needs safe inspection."),
+    ("Washroom cleaning required", "Sanitation", "Block B", "Medium", "Pending", 2, "Cleaning supplies need replenishment."),
+    ("Broken classroom bench", "Classroom", "Room 102", "Low", "Resolved", 8, "A bench needed repair."),
+    ("Slow internet connection", "Wi-Fi", "Seminar Hall", "Medium", "Resolved", 6, "Connection slowed during lectures."),
+    ("Keyboard keys not responding", "Laboratory", "ECE Lab", "Low", "Resolved", 7, "Keyboard needed replacement."),
+    ("Exhaust fan not operating", "Electricity", "Chemistry Lab", "High", "In progress", 4, "Fan stopped running."),
+    ("Leaking wash basin", "Sanitation", "Ground Floor", "Medium", "Pending", 3, "Water collects below the basin.", "Water Maintenance"),
+    ("Notice board frame damaged", "Other", "Administration Block", "Low", "Pending", 1, "Frame requires repair."),
+    ("Wi-Fi dead zone", "Wi-Fi", "Reading Room", "Medium", "In progress", 2, "Signal is weak near study desks."),
+    ("Lab mouse missing", "Laboratory", "CSE Lab 1", "Low", "Resolved", 4, "A replacement was required."),
+    ("Whiteboard surface damaged", "Classroom", "Room 301", "Medium", "Pending", 2, "Writing surface is peeling."),
+    ("Corridor lights not working", "Electricity", "Block C", "Medium", "In progress", 3, "Two lights require service."),
+    ("Blocked floor drain", "Sanitation", "Sports Complex", "High", "Pending", 6, "Drainage is restricted.", "Water Maintenance"),
+    ("Ceiling leak after rain", "Other", "Auditorium", "High", "In progress", 6, "Water marks appeared on ceiling.", "Infrastructure"),
+    ("Network login failure", "Wi-Fi", "CSE Block", "High", "Pending", 1, "Device cannot authenticate."),
+    ("Printer paper jam", "Laboratory", "Computer Centre", "Medium", "Resolved", 3, "Printer was jammed."),
+    ("Classroom door latch loose", "Classroom", "Room 105", "Low", "Pending", 1, "Latch must be tightened."),
+    ("Power socket not functioning", "Electricity", "Library", "High", "In progress", 2, "Socket has no supply."),
+    ("Overflowing waste bin", "Sanitation", "Canteen", "Medium", "Resolved", 2, "Waste needed removal."),
+    ("Directional sign missing", "Other", "Main Entrance", "Low", "Pending", 1, "Replace missing sign."),
+    ("Unstable video conference", "Wi-Fi", "Conference Room", "Medium", "In progress", 3, "Calls disconnect frequently."),
+    ("Monitor display failure", "Laboratory", "CSE Lab 3", "High", "Pending", 5, "Screen does not display output."),
+    ("Classroom fan noisy", "Classroom", "Room 205", "Medium", "Resolved", 6, "Fan made excessive noise.", "Electrical Maintenance"),
+    ("Emergency light battery low", "Electricity", "Stairwell", "High", "Pending", 2, "Battery needs testing."),
+    ("Soap dispenser empty", "Sanitation", "Library Washroom", "Low", "Resolved", 1, "Dispenser needed refill."),
+    ("Water cooler leaking", "Other", "Canteen", "Medium", "In progress", 4, "Water pools under cooler.", "Water Maintenance"),
+]
+
+
+def migrate_database(db, seed_demo):
+    # Serialize migrations and seed marker together. No rows are deleted.
+    db.execute("BEGIN IMMEDIATE")
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(complaints)")}
+    for name, definition in {
+        "department": "TEXT NOT NULL DEFAULT 'Unassigned'",
+        "resolution_notes": "TEXT NOT NULL DEFAULT ''",
+        "is_demo": "INTEGER NOT NULL DEFAULT 0",
+    }.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE complaints ADD COLUMN {name} {definition}")
+    db.execute("CREATE TABLE IF NOT EXISTS campusfix_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    if not seed_demo or db.execute(
+        "SELECT 1 FROM campusfix_meta WHERE key = 'demo_seed_v1'"
+    ).fetchone():
+        return
+    now = datetime.now(timezone.utc)
+    for title, category, location, priority, status, days, description, *team in DEMO_ISSUES:
+        department = team[0] if team else DEPARTMENT_BY_CATEGORY.get(category, "Unassigned")
+        notes = "Demonstration: issue closed after inspection." if status == "Resolved" else ""
+        created = (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        db.execute("""INSERT INTO complaints
+            (title, category, location, priority, status, description, created_at,
+             department, resolution_notes, is_demo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+            (title, category, location, priority, status, description, created, department, notes))
+    db.execute("INSERT INTO campusfix_meta (key, value) VALUES ('demo_seed_v1', '1')")
+
+
+def csv_cell(value):
+    # Prevent spreadsheet formula execution from arbitrary complaint text.
+    text = str(value if value is not None else "")
+    if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
+        return "'" + text
+    return text
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
     app.config.update(
         DATABASE=os.environ.get("DATABASE_PATH", str(Path("data") / "campusfix.db")),
         VERSION=os.environ.get("APP_VERSION", "local-dev"),
         MAX_CONTENT_LENGTH=16 * 1024,
+        SEED_DEMO_DATA=None,
         SECRET_KEY=secrets.token_bytes(32),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
@@ -164,6 +269,10 @@ def create_app(test_config=None):
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # CREATE TABLE does not begin a write transaction with SQLite's default mode.
+        db.commit()
+        seed_demo = app.config["SEED_DEMO_DATA"]
+        migrate_database(db, not app.testing if seed_demo is None else seed_demo)
 
     def csrf_token():
         if "csrf" not in session:
@@ -193,6 +302,7 @@ def create_app(test_config=None):
             "index.html", version=app.config["VERSION"],
             categories=site["categories"], priorities=PRIORITIES,
             statuses=STATUSES, site=site, authenticated=authenticated(),
+            departments=DEPARTMENTS, features=FEATURES,
             csrf_token=csrf_token(), login_error=login_error,
         ), status
 
@@ -244,7 +354,7 @@ def create_app(test_config=None):
 
     @app.get("/api/site")
     def get_site():
-        return jsonify(site=site, version=app.config["VERSION"])
+        return jsonify(site=site, version=app.config["VERSION"], departments=DEPARTMENTS)
 
     @app.get("/api/complaints")
     def get_complaints():
@@ -281,49 +391,45 @@ def create_app(test_config=None):
     @app.patch("/api/complaints/<int:complaint_id>")
     def update_status(complaint_id):
         data = request.get_json(silent=True)
-
-        allowed = {
-            "status": STATUSES,
-            "priority": PRIORITIES,
-            "category": site["categories"],
-        }
-
-        if (
-            not isinstance(data, dict)
-            or not data
-            or not set(data).issubset(allowed)
-        ):
-            return jsonify(error="Invalid update."), 400
-
+        allowed = {"status": STATUSES, "priority": PRIORITIES, "category": site["categories"]}
+        if site["department_assignment"]:
+            allowed["department"] = DEPARTMENTS
+        if site["resolution_notes"]:
+            allowed["resolution_notes"] = None
+        if not isinstance(data, dict) or not data or not set(data).issubset(allowed):
+            return jsonify(error="Invalid or disabled complaint update."), 400
         for field, value in data.items():
-            if value not in allowed[field]:
-                return jsonify(
-                    error=f"Choose a valid {field}."
-                ), 400
-
-        assignments = ", ".join(
-            f"{field} = ?" for field in data
-        )
-
-        values = list(data.values()) + [complaint_id]
-
+            if field == "resolution_notes":
+                if not isinstance(value, str) or len(value) > 1000 or "\x00" in value:
+                    return jsonify(error="Resolution notes must be at most 1000 characters."), 400
+                data[field] = value.strip()
+            elif value not in allowed[field]:
+                return jsonify(error=f"Choose a valid {field}."), 400
+        assignments = ", ".join(f"{field} = ?" for field in data)
         with closing(connect()) as db, db:
-            cursor = db.execute(
-                f"UPDATE complaints SET {assignments} WHERE id = ?",
-                values
-            )
-
+            cursor = db.execute(f"UPDATE complaints SET {assignments} WHERE id = ?",
+                                list(data.values()) + [complaint_id])
             if cursor.rowcount == 0:
-                return jsonify(
-                    error="Complaint not found."
-                ), 404
-
-            row = db.execute(
-                "SELECT * FROM complaints WHERE id = ?",
-                (complaint_id,)
-            ).fetchone()
-
+                return jsonify(error="Complaint not found."), 404
+            row = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
         return jsonify(dict(row))
+
+    @app.get("/api/complaints/export")
+    def export_complaints():
+        if not site["csv_export"]:
+            return jsonify(error="CSV export is disabled."), 403
+        fields = ("id", "title", "category", "location", "priority", "status",
+                  "department", "description", "resolution_notes", "created_at", "is_demo")
+        with closing(connect()) as db:
+            rows = db.execute("SELECT * FROM complaints ORDER BY id DESC").fetchall()
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(fields)
+        for row in rows:
+            writer.writerow([csv_cell(row[field]) for field in fields])
+        return Response(output.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="campusfix-complaints.csv"'})
+
     @app.post("/api/deploy")
     def deploy():
         # Only this admin endpoint can request a source-code configuration commit.
@@ -344,7 +450,7 @@ def create_app(test_config=None):
             return jsonify(error="A deployment request is already being processed."), 409
         try:
             required = {"admin_key", "name", "theme", "announcement",
-                        "new_category", "highlight_high_priority", "show_analytics"}
+                        "new_category", "overdue_hours", *FEATURES}
             if set(data) != required:
                 return jsonify(error="Invalid deployment request fields."), 400
 
@@ -363,8 +469,8 @@ def create_app(test_config=None):
                 "theme": data["theme"],
                 "announcement": data["announcement"],
                 "categories": categories,
-                "highlight_high_priority": data["highlight_high_priority"],
-                "show_analytics": data["show_analytics"],
+                **{field: data[field] for field in FEATURES},
+                "overdue_hours": data["overdue_hours"],
             })
 
             remote = github_request("GET", token)
