@@ -1,19 +1,20 @@
 <!doctype html>
+<!-- CAMPUSFIX_CONFIG: DEFAULT -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CampusFix | Campus support</title>
+  <title>{{ site.name }} | Campus support</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
-<body>
+<body class="theme-{{ site.theme }}">
   <header>
-    <div class="brand"><span class="logo">CF</span><div><strong>CampusFix</strong><small>Campus support desk</small></div></div>
+    <div class="brand"><span class="logo">CF</span><div><strong>{{ site.name }}</strong><small>Campus support desk</small></div></div>
     <div class="system"><span id="health" class="health">Checking service…</span><small>Version <code>{{ version }}</code></small></div>
   </header>
   <main>
-    <div class="intro"><div><p class="eyebrow">Campus services</p><h1>Complaint dashboard</h1><p>Report campus issues and follow their progress in one place.</p></div><a class="primary" href="#report">+ Report an issue</a></div>
+    <div class="intro"><div><p class="eyebrow">Campus services</p><h1>Complaint dashboard</h1><p>{{ site.announcement }}</p></div><a class="primary" href="#report">+ Report an issue</a></div>
     <section class="stats" aria-label="Complaint statistics">
       <article><span>Total complaints</span><strong id="total">0</strong></article>
       <article class="pending"><span>Pending</span><strong id="pending">0</strong></article>
@@ -42,6 +43,88 @@
         <div id="complaints" class="complaints" aria-live="polite"><p class="muted">Loading complaints…</p></div>
       </section>
     </div>
+
+<section class="panel deployment-panel">
+
+    <h2>Administrator Deployment Panel</h2>
+
+    <p>
+        Customize the website and automatically
+        trigger the Jenkins CI/CD pipeline.
+    </p>
+
+    <form id="deployment-form">
+
+        <label>
+            Application Name
+            <input
+                id="deploy-name"
+                value="{{ site.name }}"
+                maxlength="48"
+                required>
+        </label>
+
+        <label>
+            Website Theme
+            <select id="deploy-theme">
+                <option value="blue"
+                    {% if site.theme == 'blue' %}selected{% endif %}>
+                    Blue
+                </option>
+
+                <option value="green"
+                    {% if site.theme == 'green' %}selected{% endif %}>
+                    Green
+                </option>
+
+                <option value="purple"
+                    {% if site.theme == 'purple' %}selected{% endif %}>
+                    Purple
+                </option>
+            </select>
+        </label>
+
+        <label>
+            Campus Announcement
+            <input
+                id="deploy-announcement"
+                value="{{ site.announcement }}"
+                maxlength="240"
+                required>
+        </label>
+
+        <label>
+            Administrator Deployment Key
+            <input
+                id="deployment-key"
+                type="password"
+                autocomplete="off"
+                placeholder="Enter deployment key"
+                required>
+        </label>
+
+        <button
+            class="primary"
+            type="submit"
+            id="deploy-button">
+            Save &amp; Deploy
+        </button>
+
+    </form>
+
+    <p id="deployment-status" role="status"
+       aria-live="polite">
+        Ready for deployment.
+    </p>
+
+    <a href="http://127.0.0.1:8080/job/CampusFix-CI-CD/"
+       target="_blank"
+       rel="noopener noreferrer">
+        View Jenkins Pipeline
+    </a>
+
+</section>
+
     <footer>CampusFix · Local educational prototype. Do not enter personal or sensitive information.</footer>
   </main>
 </body>

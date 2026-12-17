@@ -113,3 +113,147 @@ $("category-filter").addEventListener("change", render);
 $("refresh").addEventListener("click", load);
 load();
 setInterval(checkHealth, 15000);
+
+(function () {
+
+    const deployForm = document.getElementById(
+        "deployment-form"
+    );
+
+    const deployButton = document.getElementById(
+        "deploy-button"
+    );
+
+    const deployStatus = document.getElementById(
+        "deployment-status"
+    );
+
+    if (!deployForm) return;
+
+    async function watchDeployment(targetVersion) {
+
+        deployButton.disabled = true;
+
+        for (let attempt = 0; attempt < 120; attempt++) {
+
+            try {
+                const response = await fetch("/health", {
+                    cache: "no-store"
+                });
+
+                if (response.ok) {
+                    const health = await response.json();
+
+                    if (
+                        health.status === "ok" &&
+                        health.version === targetVersion
+                    ) {
+                        sessionStorage.removeItem(
+                            "campusfix-target-version"
+                        );
+
+                        deployStatus.textContent =
+                            "Deployment successful! Refreshing website...";
+
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 1500);
+
+                        return;
+                    }
+                }
+
+            } catch (error) {
+                // The application may briefly restart.
+            }
+
+            deployStatus.textContent =
+                "Waiting for Jenkins to deploy version "
+                + targetVersion
+                + ". Check the Jenkins pipeline for details.";
+
+            await new Promise(resolve =>
+                setTimeout(resolve, 5000)
+            );
+        }
+
+        sessionStorage.removeItem("campusfix-target-version");
+
+        deployStatus.textContent =
+            "Deployment not verified yet. Check Jenkins.";
+
+        deployButton.disabled = false;
+    }
+
+    deployForm.addEventListener("submit", async function (event) {
+
+        event.preventDefault();
+
+        deployButton.disabled = true;
+
+        deployStatus.textContent =
+            "Submitting configuration to GitHub...";
+
+        const keyInput = document.getElementById(
+            "deployment-key"
+        );
+
+        const deployKey = keyInput.value;
+        keyInput.value = "";
+
+        const configuration = {
+            name: document.getElementById("deploy-name").value,
+            theme: document.getElementById("deploy-theme").value,
+            announcement: document.getElementById(
+                "deploy-announcement"
+            ).value
+        };
+
+        try {
+            const response = await fetch("/api/admin/deploy", {
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Deployment-Key": deployKey
+                },
+
+                body: JSON.stringify(configuration)
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                throw new Error(result.error);
+            }
+
+            deployStatus.textContent =
+                "GitHub commit created. Jenkins will start automatically.";
+
+            sessionStorage.setItem(
+                "campusfix-target-version",
+                result.version
+            );
+
+            await watchDeployment(result.version);
+
+        } catch (error) {
+
+            deployStatus.textContent =
+                "Deployment request failed: " + error.message;
+
+            deployButton.disabled = false;
+        }
+    });
+
+    const pendingVersion = sessionStorage.getItem(
+        "campusfix-target-version"
+    );
+
+    if (pendingVersion &&
+        /^[0-9a-f]{12}$/.test(pendingVersion)) {
+
+        watchDeployment(pendingVersion);
+    }
+
+})();

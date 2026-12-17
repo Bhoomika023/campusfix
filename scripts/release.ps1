@@ -63,6 +63,18 @@ if (Test-Container $previous) {
     throw 'A previous rollback container already exists. Inspect it before deploying.'
 }
 Invoke-Docker volume create campusfix-data
+$secretPath = 'C:\CampusFixSecrets'
+$mountArgs = @()
+
+if (
+    (Test-Path "$secretPath\github-token.txt") -and
+    (Test-Path "$secretPath\admin-key.txt")
+) {
+    $mountArgs = @(
+        '--mount',
+        "type=bind,source=$secretPath,target=/run/campusfix-secrets,readonly"
+    )
+}
 $hadPrevious = Test-Container $name
 $renamed = $false
 $attemptedNew = $false
@@ -78,7 +90,7 @@ try {
         }
     }
     $attemptedNew = $true
-    Invoke-Docker run -d --name $name --restart unless-stopped -p 127.0.0.1:8081:8000 -v campusfix-data:/app/data $env:IMAGE_TAG
+    Invoke-Docker run -d --name $name --restart unless-stopped -p 127.0.0.1:8081:8000 -v campusfix-data:/app/data @mountArgs $env:IMAGE_TAG
     Wait-Health 'http://127.0.0.1:8081/health' $env:APP_VERSION
 } catch {
     if ($attemptedNew -and (Test-Container $name)) {
