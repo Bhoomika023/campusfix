@@ -48,14 +48,14 @@
     <section class="page" id="overview">
       <div class="page-title"><div><p class="eyebrow">Campus operations</p><h1>Overview</h1><p>{{ site.announcement }}</p></div><a class="primary" href="#complaints">Manage complaints</a></div>
       <div class="stats">
-        {% for label, key, style in [('Total complaints','total','total'),('Pending','pending','pending'),('In progress','progress','progress'),('Resolved','resolved','resolved')] %}
+        {% for label, key, style in [('Total complaints','total','total'),('Pending','pending','pending'),('Active stages','progress','progress'),('Resolved','resolved','resolved')] %}
         <article class="metric {{ style }}"><span>{{ label }}</span><strong id="{{ key }}">—</strong></article>
         {% endfor %}
       </div>
       <div class="overview-grid">
-        <section class="panel"><div class="section-heading"><div><h2>Priority queue</h2><p class="muted">Unresolved high-priority issues</p></div><span id="urgent-count" class="pill high">—</span></div><div id="urgent-list"></div></section>
+        <section class="panel"><div class="section-heading"><div><h2>Priority queue</h2><p class="muted">Unresolved High and higher-priority issues</p></div><span id="urgent-count" class="pill high">—</span></div><div id="urgent-list"></div></section>
         <section class="panel"><h2>Operational summary</h2><div class="summary"><span>Resolution rate</span><strong id="resolution-rate">—</strong><progress id="resolution-bar" max="100" value="0"></progress></div>
-          <div class="summary"><span>Overdue complaints</span><strong id="overdue-count">—</strong><small class="muted">Threshold: {{ site.overdue_hours }} hours{% if not site.overdue_tracking %} · Tracking disabled{% endif %}</small></div>
+          <div class="summary"><span>Overdue complaints</span><strong id="overdue-count">—</strong><small class="muted">Deadline varies by priority{% if not site.overdue_tracking %} · Tracking disabled{% endif %}</small></div>
           <div class="summary"><span>Sample records</span><strong id="demo-count">—</strong><small class="muted">Fictional demonstration records are labelled.</small></div>
         </section>
       </div>
@@ -91,21 +91,45 @@
       <div class="page-title"><div><p class="eyebrow">Release configuration</p><h1>Feature settings</h1><p>Changes are committed to GitHub and activated after successful deployment.</p></div></div>
       <form id="deployment-form" class="panel">
         <h2>Deploy dashboard improvements</h2>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Complaint workflow designer</h3><span class="pill">Process rules</span></div>
+          <p class="muted">Define the ordered stages of an issue. Custom workflows require adjacent-stage transitions; administrators can move back one stage for corrections.</p>
+          <div id="workflow-editor" class="rule-list"></div>
+          <div class="rule-add"><input id="new-stage" maxlength="40" placeholder="e.g. Under review" aria-label="New workflow stage"><button type="button" id="add-stage" class="secondary">Add stage</button></div>
+        </section>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Priority &amp; resolution deadlines</h3><span class="pill">SLA rules</span></div>
+          <p class="muted">Order priorities from least to most urgent. Set how many hours each priority has from complaint creation. Higher priorities must have equal or shorter deadlines.</p>
+          <div id="priority-editor" class="rule-list"></div>
+          <div class="rule-add"><input id="new-priority" maxlength="40" placeholder="e.g. Critical" aria-label="New priority"><button type="button" id="add-priority" class="secondary">Add priority</button></div>
+        </section>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Department routing matrix</h3><span class="pill">Assignment rules</span></div>
+          <p class="muted">Choose which department handles each category. New complaints and category changes use this mapping. Existing assignments stay intact unless you use the complaint's Apply routing button.</p>
+          <div class="rule-add"><input id="new-department" maxlength="40" placeholder="e.g. Network Operations" aria-label="New department"><button type="button" id="add-department" class="secondary">Add department</button></div>
+          <p id="team-list" class="muted"></p>
+          <div id="routing-editor" class="rule-list"></div>
+          <div class="form-grid">
+            <label>New complaint category<input name="new_category" placeholder="e.g. Water Supply" maxlength="40"></label>
+            <label>Route new category to<select id="new-category-team" aria-label="New category department"></select></label>
+          </div>
+        </section>
+        <p id="rule-message" role="status" aria-live="polite"></p>
+        <h3>Additional dashboard preferences</h3>
         <div class="settings-grid">
           {% for field, detail in features.items() %}
           <label class="setting"><span><strong>{{ detail[0] }}</strong><small>{{ detail[1] }}</small></span><input type="checkbox" name="{{ field }}"{% if site[field] %} checked{% endif %}></label>
           {% endfor %}
         </div>
         <div class="form-grid">
-          <label>Overdue threshold (hours)<input type="number" name="overdue_hours" min="12" max="720" value="{{ site.overdue_hours }}" required></label>
-          <label>New complaint category<input name="new_category" placeholder="e.g. Water Supply" maxlength="40"></label>
+          <input type="hidden" name="overdue_hours" value="{{ site.overdue_hours }}">
           <label>Application name<input name="name" value="{{ site.name }}" maxlength="48" required></label>
           <label>Theme<select name="theme">{% for theme in ['blue','green','purple'] %}<option value="{{ theme }}"{% if site.theme == theme %} selected{% endif %}>{{ theme|capitalize }}</option>{% endfor %}</select></label>
           <label class="wide">Announcement<input name="announcement" value="{{ site.announcement }}" maxlength="240" required></label>
           <label class="wide">Administrator key<input name="admin_key" type="password" required maxlength="128" autocomplete="off"></label>
         </div>
         <p class="muted">Active categories: {{ categories|join(', ') }}</p>
-        <button class="primary" type="submit">Save &amp; deploy changes</button>
+        <button class="primary" type="submit" disabled>Save &amp; deploy changes</button>
         <p id="deploy-message" role="status" aria-live="polite"></p>
       </form>
     </section>

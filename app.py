@@ -62,6 +62,10 @@ DEFAULT_SITE = {
     "urgent_first": True,
     "department_performance": True,
     "overdue_hours": 72,
+    "workflow": list(STATUSES),
+    "priority_levels": [{"name": name, "hours": 72} for name in PRIORITIES],
+    "departments": list(DEPARTMENTS),
+    "department_routes": {c: DEPARTMENT_BY_CATEGORY.get(c, "Unassigned") for c in BASE_CATEGORIES},
 }
 LEGACY_FIELDS = {"name", "theme", "announcement"}
 SITE_FIELDS = set(DEFAULT_SITE)
@@ -81,6 +85,12 @@ def clean_text(value, field, limit):
 def validate_site(data):
     if not isinstance(data, dict) or not LEGACY_FIELDS.issubset(data) or not set(data).issubset(SITE_FIELDS):
         raise ValueError("Invalid site configuration fields.")
+    # Legacy global SLA becomes the initial deadline for every priority.
+    data = copy.deepcopy(data)
+    if "priority_levels" not in data:
+        data["priority_levels"] = [
+            {"name": name, "hours": data.get("overdue_hours", 72)} for name in PRIORITIES
+        ]
     # Older deployments contain only name, theme and announcement.
     data = {**copy.deepcopy(DEFAULT_SITE), **data}
     result = {
@@ -107,6 +117,75 @@ def validate_site(data):
     if type(hours) is not int or not 12 <= hours <= 720:
         raise ValueError("Overdue time must be 12–720 hours.")
     result["overdue_hours"] = hours
+
+    def names(items, field, required, maximum):
+        if not isinstance(items, list) or not len(required) <= len(items) <= maximum:
+            raise ValueError(f"Invalid {field} list.")
+        values = [clean_text(x, field, 40) for x in items]
+        if len({x.casefold() for x in values}) != len(values):
+            raise ValueError(f"{field} names must be unique.")
+        if not set(required).issubset(values):
+            raise ValueError(f"Original {field} names must be retained.")
+        return values
+
+    workflow = names(data["workflow"], "workflow stage", STATUSES, 12)
+    if workflow[0] != "Pending" or workflow[-1] != "Resolved":
+        raise ValueError("Workflow must begin with Pending and end with Resolved.")
+    result["workflow"] = workflow
+
+    tiers = data["priority_levels"]
+    if not isinstance(tiers, list) or any(
+        not isinstance(t, dict) or set(t) != {"name", "hours"} for t in tiers
+    ):
+        raise ValueError("Invalid priority rules.")
+    labels = names([t["name"] for t in tiers], "priority", PRIORITIES, 10)
+    if not labels.index("Low") < labels.index("Medium") < labels.index("High"):
+        raise ValueError("Low, Medium and High must remain in ascending order.")
+    deadlines = [t["hours"] for t in tiers]
+    if any(type(h) is not int or not 1 <= h <= 720 for h in deadlines):
+        raise ValueError("Each priority deadline must be 1–720 whole hours.")
+    if any(a < b for a, b in zip(deadlines, deadlines[1:])):
+        raise ValueError("Higher priorities cannot have longer deadlines than lower priorities.")
+    result["priority_levels"] = [{"name": n, "hours": h} for n, h in zip(labels, deadlines)]
+
+    teams = names(data["departments"], "department", DEPARTMENTS, 24)
+    result["departments"] = teams
+    routes = data["department_routes"]
+    if not isinstance(routes, dict) or not set(routes).issubset(categories):
+        raise ValueError("Invalid routing categories.")
+    result["department_routes"] = {}
+    for category in categories:
+        team = routes.get(category, DEPARTMENT_BY_CATEGORY.get(category, "Unassigned"))
+        if team not in teams:
+            raise ValueError("Routing rules must target a configured department.")
+        result["department_routes"][category] = team
+    return result
+
+
+def priority_names(site):
+    return [tier["name"] for tier in site["priority_levels"]]
+
+
+def valid_transition(workflow, current, target):
+    if target not in workflow:
+        return False
+    # Legacy workflow keeps its previous unrestricted behavior.
+    if workflow == list(STATUSES):
+        return True
+    return current in workflow and abs(workflow.index(target) - workflow.index(current)) <= 1
+
+
+def complaint_deadline(row, site):
+    hours = next((tier["hours"] for tier in site["priority_levels"]
+                  if tier["name"] == row["priority"]), site["overdue_hours"])
+    created = datetime.fromisoformat(row["created_at"]).replace(tzinfo=timezone.utc)
+    return created + timedelta(hours=hours)
+
+
+def public_complaint(row, site):
+    result = dict(row)
+    deadline = complaint_deadline(row, site)
+    result["deadline_at"] = deadline.isoformat()
     return result
 
 
@@ -300,9 +379,9 @@ def create_app(test_config=None):
     def render_dashboard(login_error=None, status=200):
         return render_template(
             "index.html", version=app.config["VERSION"],
-            categories=site["categories"], priorities=PRIORITIES,
-            statuses=STATUSES, site=site, authenticated=authenticated(),
-            departments=DEPARTMENTS, features=FEATURES,
+            categories=site["categories"], priorities=priority_names(site),
+            statuses=site["workflow"], site=site, authenticated=authenticated(),
+            departments=site["departments"], features=FEATURES,
             csrf_token=csrf_token(), login_error=login_error,
         ), status
 
@@ -354,13 +433,13 @@ def create_app(test_config=None):
 
     @app.get("/api/site")
     def get_site():
-        return jsonify(site=site, version=app.config["VERSION"], departments=DEPARTMENTS)
+        return jsonify(site=site, version=app.config["VERSION"], departments=site["departments"])
 
     @app.get("/api/complaints")
     def get_complaints():
         with closing(connect()) as db:
             rows = db.execute("SELECT * FROM complaints ORDER BY id DESC").fetchall()
-        return jsonify([dict(row) for row in rows])
+        return jsonify([public_complaint(row, site) for row in rows])
 
     @app.post("/api/complaints")
     def create_complaint():
@@ -377,23 +456,24 @@ def create_app(test_config=None):
         category, priority = data.get("category"), data.get("priority")
         if category not in site["categories"]:
             return jsonify(error="Choose a valid category."), 400
-        if priority not in PRIORITIES:
+        if priority not in priority_names(site):
             return jsonify(error="Choose a valid priority."), 400
         with closing(connect()) as db, db:
             cursor = db.execute("""
-                INSERT INTO complaints (title, category, priority, location, description)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO complaints (title, category, priority, location, description, department)
+                VALUES (?, ?, ?, ?, ?, ?)
             """, (cleaned["title"], category, priority,
-                  cleaned["location"], cleaned["description"]))
+                  cleaned["location"], cleaned["description"],
+                  site["department_routes"].get(category, "Unassigned") if site["department_assignment"] else "Unassigned"))
             row = db.execute("SELECT * FROM complaints WHERE id = ?", (cursor.lastrowid,)).fetchone()
-        return jsonify(dict(row)), 201
+        return jsonify(public_complaint(row, site)), 201
 
     @app.patch("/api/complaints/<int:complaint_id>")
     def update_status(complaint_id):
         data = request.get_json(silent=True)
-        allowed = {"status": STATUSES, "priority": PRIORITIES, "category": site["categories"]}
+        allowed = {"status": site["workflow"], "priority": priority_names(site), "category": site["categories"]}
         if site["department_assignment"]:
-            allowed["department"] = DEPARTMENTS
+            allowed["department"] = site["departments"]
         if site["resolution_notes"]:
             allowed["resolution_notes"] = None
         if not isinstance(data, dict) or not data or not set(data).issubset(allowed):
@@ -405,14 +485,23 @@ def create_app(test_config=None):
                 data[field] = value.strip()
             elif value not in allowed[field]:
                 return jsonify(error=f"Choose a valid {field}."), 400
-        assignments = ", ".join(f"{field} = ?" for field in data)
         with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
+            if previous is None:
+                return jsonify(error="Complaint not found."), 404
+            if "status" in data and not valid_transition(site["workflow"], previous["status"], data["status"]):
+                return jsonify(error="Move to the adjacent workflow stage; skipping stages is not allowed."), 400
+            if (site["department_assignment"] and "category" in data and
+                    data["category"] != previous["category"] and "department" not in data):
+                data["department"] = site["department_routes"].get(data["category"], "Unassigned")
+            assignments = ", ".join(f"{field} = ?" for field in data)
             cursor = db.execute(f"UPDATE complaints SET {assignments} WHERE id = ?",
                                 list(data.values()) + [complaint_id])
             if cursor.rowcount == 0:
                 return jsonify(error="Complaint not found."), 404
             row = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
-        return jsonify(dict(row))
+        return jsonify(public_complaint(row, site))
 
     @app.get("/api/complaints/export")
     def export_complaints():
@@ -424,9 +513,9 @@ def create_app(test_config=None):
             rows = db.execute("SELECT * FROM complaints ORDER BY id DESC").fetchall()
         output = io.StringIO(newline="")
         writer = csv.writer(output)
-        writer.writerow(fields)
+        writer.writerow((*fields, "deadline_at"))
         for row in rows:
-            writer.writerow([csv_cell(row[field]) for field in fields])
+            writer.writerow([csv_cell(row[field]) for field in fields] + [complaint_deadline(row, site).isoformat()])
         return Response(output.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="campusfix-complaints.csv"'})
 
@@ -450,7 +539,8 @@ def create_app(test_config=None):
             return jsonify(error="A deployment request is already being processed."), 409
         try:
             required = {"admin_key", "name", "theme", "announcement",
-                        "new_category", "overdue_hours", *FEATURES}
+                        "new_category", "overdue_hours", "workflow", "priority_levels",
+                        "departments", "department_routes", *FEATURES}
             if set(data) != required:
                 return jsonify(error="Invalid deployment request fields."), 400
 
@@ -471,8 +561,19 @@ def create_app(test_config=None):
                 "categories": categories,
                 **{field: data[field] for field in FEATURES},
                 "overdue_hours": data["overdue_hours"],
+                "workflow": data["workflow"],
+                "priority_levels": data["priority_levels"],
+                "departments": data["departments"],
+                "department_routes": data["department_routes"],
             })
-
+            # Keep existing configured values to preserve saved complaints.
+            for previous, updated in (
+                (site["workflow"], proposed["workflow"]),
+                (priority_names(site), priority_names(proposed)),
+                (site["departments"], proposed["departments"]),
+            ):
+                if not set(previous).issubset(updated):
+                    raise ValueError("Existing workflow stages, priorities and departments cannot be removed.")
             remote = github_request("GET", token)
             if not isinstance(remote, dict) or remote.get("encoding") != "base64":
                 return jsonify(error="Unexpected GitHub file encoding."), 502

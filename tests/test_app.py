@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from app import (
     BASE_CATEGORIES, DEFAULT_SITE, FEATURES, DEPARTMENTS, create_app, read_site_config,
-    replace_site_config, validate_site,
+    replace_site_config, validate_site, complaint_deadline, valid_transition,
 )
 
 ADMIN_KEY = "unit-test-admin-key-12345"
@@ -79,6 +79,8 @@ class CampusFixTests(unittest.TestCase):
             "new_category": "",
             **{field: current[field] for field in FEATURES},
             "overdue_hours": current["overdue_hours"],
+            **{field: copy.deepcopy(current[field]) for field in
+               ("workflow", "priority_levels", "departments", "department_routes")},
         }
 
     def remote_file(self, site=None):
@@ -241,8 +243,9 @@ class CampusFixTests(unittest.TestCase):
 
     def test_update_status(self):
         complaint_id = self.post("/api/complaints", self.valid).json["id"]
-        response = self.patch_status(complaint_id, "Resolved")
-        self.assertEqual(response.status_code, 200)
+        for stage in self.site()["workflow"][1:]:
+            response = self.patch_status(complaint_id, stage)
+            self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["status"], "Resolved")
 
     def test_invalid_status(self):
@@ -271,7 +274,7 @@ class CampusFixTests(unittest.TestCase):
         site["categories"].append("Water Supply")
         site["show_analytics"] = True
         html = replace_site_config("<!-- CAMPUSFIX_CONFIG: DEFAULT -->\n<html></html>", site)
-        self.assertEqual(read_site_config(html), site)
+        self.assertEqual(read_site_config(html), validate_site(site))
         self.assertIn("<html></html>", html)
 
     def test_duplicate_category_is_rejected(self):
@@ -332,6 +335,7 @@ class CampusFixTests(unittest.TestCase):
         )
         if len(current["categories"]) < 24:
             payload["new_category"] = new_category
+            payload["department_routes"][new_category] = "Unassigned"
         remote = self.remote_file()
         github.side_effect = [remote, {"commit": {"sha": FAKE_COMMIT}}]
         response = self.post("/api/deploy", payload)
@@ -361,6 +365,91 @@ class CampusFixTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["status"], "unchanged")
         self.assertEqual(github.call_count, 1)
+
+    def advanced_config(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        config["workflow"] = ["Pending", "Under review", "In progress", "Verification", "Resolved"]
+        config["priority_levels"] = [
+            {"name": "Low", "hours": 96}, {"name": "Medium", "hours": 48},
+            {"name": "High", "hours": 24}, {"name": "Critical", "hours": 4},
+        ]
+        config["departments"].append("Network Operations")
+        config["department_routes"]["Wi-Fi"] = "Network Operations"
+        return validate_site(config)
+
+    def advanced_client(self):
+        with patch("app.read_site_config", return_value=self.advanced_config()):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        client = app.test_client()
+        self.login(client)
+        return client
+
+    def test_custom_workflow_enforces_adjacent_stages(self):
+        client = self.advanced_client()
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        url = f"/api/complaints/{row['id']}"
+        def change(stage):
+            return client.patch(url, json={"status": stage}, headers=self.headers(client))
+        self.assertEqual(change("Resolved").status_code, 400)
+        self.assertEqual(change("Under review").status_code, 200)
+        self.assertEqual(change("Pending").status_code, 200)
+        for stage in ("Under review", "In progress", "Verification", "Resolved"):
+            self.assertEqual(change(stage).status_code, 200)
+
+    def test_priority_deadline_and_routing(self):
+        from datetime import datetime, timedelta
+        client = self.advanced_client()
+        row = client.post("/api/complaints", json={**self.valid, "priority": "Critical",
+                          "category": "Wi-Fi"}, headers=self.headers(client)).json
+        self.assertEqual(row["department"], "Network Operations")
+        def delta(record):
+            return (datetime.fromisoformat(record["deadline_at"]).replace(tzinfo=None)
+                    - datetime.fromisoformat(record["created_at"]))
+        self.assertEqual(delta(row), timedelta(hours=4))
+        result = client.patch(f"/api/complaints/{row['id']}", json={"priority": "Low", "category": "Classroom"},
+                              headers=self.headers(client))
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["department"], "Infrastructure")
+        self.assertEqual(delta(result.json), timedelta(hours=96))
+        override = client.patch(f"/api/complaints/{row['id']}", json={"department": "Campus Administration"},
+                                headers=self.headers(client))
+        self.assertEqual(override.json["department"], "Campus Administration")
+
+    def test_legacy_deadline_preserved(self):
+        legacy = {key: DEFAULT_SITE[key] for key in ("name", "theme", "announcement")}
+        legacy["overdue_hours"] = 48
+        config = validate_site(legacy)
+        self.assertEqual([tier["hours"] for tier in config["priority_levels"]], [48, 48, 48])
+
+    def test_invalid_rules_rejected(self):
+        config = self.advanced_config()
+        for change in (
+            {"workflow": ["Resolved", "In progress", "Pending"]},
+            {"priority_levels": [{"name": "Low", "hours": 1}, {"name": "Medium", "hours": 48}, {"name": "High", "hours": 4}]},
+            {"department_routes": {"Wi-Fi": "Unknown department"}},
+        ):
+            with self.assertRaises(ValueError):
+                validate_site({**config, **change})
+
+    @patch("app.github_request")
+    def test_deploy_advanced_rules(self, github):
+        payload = self.deploy_payload()
+        if len(payload["workflow"]) < 12:
+            name = next(f"Test stage {i}" for i in range(100) if f"test stage {i}" not in {x.casefold() for x in payload["workflow"]})
+            payload["workflow"].insert(-1, name)
+        if len(payload["priority_levels"]) < 10:
+            name = next(f"Test priority {i}" for i in range(100) if f"test priority {i}" not in {x["name"].casefold() for x in payload["priority_levels"]})
+            payload["priority_levels"].append({"name": name, "hours": 1})
+        if len(payload["departments"]) < 24:
+            name = next(f"Test department {i}" for i in range(100) if f"test department {i}" not in {x.casefold() for x in payload["departments"]})
+            payload["departments"].append(name)
+        payload["department_routes"]["Wi-Fi"] = next(x for x in payload["departments"] if x != payload["department_routes"]["Wi-Fi"])
+        github.side_effect = [self.remote_file(), {"commit": {"sha": FAKE_COMMIT}}]
+        response = self.post("/api/deploy", payload)
+        self.assertEqual(response.status_code, 202)
+        deployed = read_site_config(base64.b64decode(github.call_args.args[2]["content"]).decode())
+        for field in ("workflow", "priority_levels", "departments", "department_routes"):
+            self.assertEqual(deployed[field], payload[field])
 
     @patch("app.github_request")
     def test_pending_configuration_does_not_get_overwritten(self, github):

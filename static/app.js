@@ -2,9 +2,6 @@
 
 const $ = id => document.getElementById(id);
 
-const statuses = ["Pending", "In progress", "Resolved"];
-const priorities = ["Low", "Medium", "High"];
-
 const pages = [
   "overview",
   "complaints",
@@ -33,7 +30,9 @@ let saving = false;
 
 const pageSize = 8;
 
-// DOM utility functions
+// ======================================================
+// GENERAL UTILITIES
+// ======================================================
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -58,11 +57,14 @@ function set(id, value) {
 function message(value, error = false) {
   set("message", value);
 
-  $("message").className =
-    error ? "error" : "success";
+  $("message").className = error
+    ? "error"
+    : "success";
 }
 
-// Sidebar navigation
+// ======================================================
+// DASHBOARD NAVIGATION
+// ======================================================
 
 function navigate() {
   const name = location.hash.slice(1);
@@ -92,7 +94,9 @@ window.addEventListener("hashchange", navigate);
 
 navigate();
 
-// API communication and CSRF protection
+// ======================================================
+// SECURE API COMMUNICATION
+// ======================================================
 
 async function api(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
@@ -102,9 +106,7 @@ async function api(path, options = {}) {
   if (!["GET", "HEAD"].includes(method)) {
     headers.set(
       "X-CSRF-Token",
-      document.querySelector(
-        'meta[name="csrf-token"]'
-      ).content
+      document.querySelector('meta[name="csrf-token"]').content
     );
   }
 
@@ -120,32 +122,55 @@ async function api(path, options = {}) {
     data = await response.json();
   } catch (_) {}
 
-  if (
-    response.status === 401 &&
-    path !== "/api/deploy"
-  ) {
+  if (response.status === 401 && path !== "/api/deploy") {
     location.assign("/");
-
     throw Error("Sign in again.");
   }
 
   if (!response.ok) {
     throw Error(
-      data.error ||
-      "Request failed (" + response.status + ")"
+      data.error || "Request failed (" + response.status + ")"
     );
   }
 
   return data;
 }
 
-// Priority and overdue tracking
+// ======================================================
+// CUSTOM PRIORITIES AND WORKFLOW
+// ======================================================
+
+function priorityNames() {
+  return site.priority_levels.map(tier => tier.name);
+}
+
+function rank(row) {
+  return priorityNames().indexOf(row.priority);
+}
 
 function urgent(row) {
   return (
     row.status !== "Resolved" &&
-    row.priority === "High"
+    rank(row) >= priorityNames().indexOf("High")
   );
+}
+
+function statusChoices(row) {
+  const stages = site.workflow;
+
+  // Preserve the original workflow behavior.
+  if (
+    stages.join("|") === "Pending|In progress|Resolved"
+  ) {
+    return stages;
+  }
+
+  // Custom workflows permit adjacent-stage transitions.
+  const index = stages.indexOf(row.status);
+
+  return index < 0
+    ? [row.status]
+    : stages.slice(Math.max(0, index - 1), index + 2);
 }
 
 function timestamp(row) {
@@ -158,12 +183,9 @@ function overdue(row) {
   return (
     site.overdue_tracking &&
     row.status !== "Resolved" &&
-    Date.now() - timestamp(row) >
-      site.overdue_hours * 3600000
+    Date.now() > Date.parse(row.deadline_at)
   );
 }
-
-// Populate filter options
 
 function fillOptions(select, values) {
   const previous = select.value;
@@ -184,7 +206,9 @@ function fillOptions(select, values) {
   }
 }
 
-// Dashboard overview
+// ======================================================
+// OVERVIEW DASHBOARD
+// ======================================================
 
 function overview() {
   const resolved = complaints.filter(
@@ -195,15 +219,13 @@ function overview() {
 
   set(
     "pending",
-    complaints.filter(
-      x => x.status === "Pending"
-    ).length
+    complaints.filter(x => x.status === "Pending").length
   );
 
   set(
     "progress",
     complaints.filter(
-      x => x.status === "In progress"
+      x => !["Pending", "Resolved"].includes(x.status)
     ).length
   );
 
@@ -240,15 +262,10 @@ function overview() {
   queue.replaceChildren();
 
   for (const row of list.slice(0, 5)) {
-    const item = el(
-      "div",
-      undefined,
-      "urgent-row"
-    );
+    const item = el("div", undefined, "urgent-row");
 
     item.append(
       el("strong", row.title),
-
       el(
         "small",
         "#" + row.id +
@@ -271,7 +288,9 @@ function overview() {
   }
 }
 
-// Analytics chart rendering
+// ======================================================
+// ANALYTICS
+// ======================================================
 
 function chart(container, entries, max) {
   if (!container) return;
@@ -279,12 +298,7 @@ function chart(container, entries, max) {
   container.replaceChildren();
 
   for (const [name, count, value] of entries) {
-    const row = el(
-      "div",
-      undefined,
-      "analytics-row"
-    );
-
+    const row = el("div", undefined, "analytics-row");
     const bar = el("progress");
 
     bar.max = Math.max(max, 1);
@@ -305,8 +319,6 @@ function chart(container, entries, max) {
   }
 }
 
-// Category and department analytics
-
 function analytics() {
   const categories = [
     ...new Set([
@@ -315,12 +327,12 @@ function analytics() {
     ])
   ];
 
-  const counts = categories.map(c => {
-    const n = complaints.filter(
-      x => x.category === c
+  const counts = categories.map(category => {
+    const count = complaints.filter(
+      x => x.category === category
     ).length;
 
-    return [c, n, String(n)];
+    return [category, count, String(count)];
   });
 
   chart(
@@ -329,29 +341,30 @@ function analytics() {
     Math.max(...counts.map(x => x[1]), 1)
   );
 
-  const teams = departments.map(d => {
+  const teams = departments.map(department => {
     const rows = complaints.filter(
-      x => x.department === d
+      x => x.department === department
     );
 
-    const n = rows.filter(
+    const resolved = rows.filter(
       x => x.status === "Resolved"
     ).length;
 
     return [
-      d,
+      department,
       rows.length
-        ? Math.round(n / rows.length * 100)
+        ? Math.round(resolved / rows.length * 100)
         : 0,
-
-      n + "/" + rows.length
+      resolved + "/" + rows.length
     ];
   });
 
   chart($("department-rows"), teams, 100);
 }
 
-// Save complaint modifications
+// ======================================================
+// UPDATE COMPLAINTS
+// ======================================================
 
 async function saveField(row, field, value, control) {
   if (saving) return;
@@ -364,9 +377,7 @@ async function saveField(row, field, value, control) {
     )
   ];
 
-  controls.forEach(item => {
-    item.disabled = true;
-  });
+  controls.forEach(item => item.disabled = true);
 
   try {
     const updated = await api(
@@ -392,32 +403,23 @@ async function saveField(row, field, value, control) {
       complaints[index] = updated;
     }
 
-    message(
-      "Complaint #" + row.id + " updated."
-    );
+    message("Complaint #" + row.id + " updated.");
 
     render();
 
   } catch (error) {
     message(error.message, true);
 
-    if (
-      control &&
-      control.tagName === "SELECT"
-    ) {
+    if (control && control.tagName === "SELECT") {
       control.value = row[field];
     }
 
   } finally {
     saving = false;
 
-    controls.forEach(item => {
-      item.disabled = false;
-    });
+    controls.forEach(item => item.disabled = false);
   }
 }
-
-// Editable complaint controls
 
 function control(row, field, name, choices) {
   const label = el("label", name);
@@ -447,7 +449,9 @@ function control(row, field, name, choices) {
   return label;
 }
 
-// Render an individual complaint card
+// ======================================================
+// COMPLAINT CARDS
+// ======================================================
 
 function complaintCard(row) {
   const card = el(
@@ -461,19 +465,9 @@ function complaintCard(row) {
     )
   );
 
-  const head = el(
-    "div",
-    undefined,
-    "issue-heading"
-  );
-
+  const head = el("div", undefined, "issue-heading");
   const text = el("div");
-
-  const tags = el(
-    "div",
-    undefined,
-    "tags"
-  );
+  const tags = el("div", undefined, "tags");
 
   text.append(
     el(
@@ -484,22 +478,25 @@ function complaintCard(row) {
     el("h3", row.title)
   );
 
+  const priorityClass =
+    rank(row) >= priorityNames().indexOf("High")
+      ? "high"
+      : rank(row) >= priorityNames().indexOf("Medium")
+        ? "medium"
+        : "low";
+
   tags.append(
     el(
       "span",
       row.priority + " priority",
-      "pill " + row.priority.toLowerCase()
+      "pill " + priorityClass
     ),
 
     el(
       "span",
       row.status,
       "pill " +
-      (
-        row.status === "Resolved"
-          ? "resolved"
-          : ""
-      )
+        (row.status === "Resolved" ? "resolved" : "")
     )
   );
 
@@ -520,15 +517,12 @@ function complaintCard(row) {
   const meta = el(
     "p",
     row.location +
-    " · " + row.category +
-    " · " + row.department,
+      " · " + row.category +
+      " · " + row.department,
     "muted"
   );
 
-  const description = el(
-    "p",
-    row.description
-  );
+  const description = el("p", row.description);
 
   const controls = el(
     "div",
@@ -541,43 +535,64 @@ function complaintCard(row) {
       row,
       "status",
       "Status",
-      statuses
+      statusChoices(row)
     ),
 
     control(
       row,
       "priority",
       "Priority",
-      priorities
+      priorityNames()
     ),
 
     control(
       row,
       "category",
       "Category",
-      [
-        ...new Set([
-          ...site.categories,
-          row.category
-        ])
-      ]
+      [...new Set([...site.categories, row.category])]
     )
   );
 
+  // Automatic department routing.
   if (site.department_assignment) {
-    controls.append(
-      control(
-        row,
-        "department",
-        "Department",
-        departments
-      )
+    const dept = control(
+      row,
+      "department",
+      "Department",
+      departments
     );
+
+    const route = site.department_routes[row.category];
+
+    if (route && route !== row.department) {
+      const apply = el(
+        "button",
+        "Apply routing: " + route,
+        "link-button"
+      );
+
+      apply.type = "button";
+
+      apply.addEventListener("click", () => {
+        saveField(
+          row,
+          "department",
+          route,
+          apply
+        );
+      });
+
+      dept.append(apply);
+    }
+
+    controls.append(dept);
   }
 
   card.append(
     head,
+
     meta,
+
     description,
 
     el(
@@ -588,8 +603,36 @@ function complaintCard(row) {
     controls
   );
 
-  // Resolution notes feature
+  // Display priority-specific resolution deadline.
+  if (
+    site.overdue_tracking &&
+    row.status !== "Resolved"
+  ) {
+    const due = new Date(row.deadline_at);
 
+    const hours = Math.ceil(
+      (due.getTime() - Date.now()) / 3600000
+    );
+
+    card.append(
+      el(
+        "p",
+
+        "Resolution deadline: " +
+          due.toLocaleString() +
+          " · " +
+          (
+            hours <= 0
+              ? "Overdue"
+              : hours + "h remaining"
+          ),
+
+        "deadline"
+      )
+    );
+  }
+
+  // Resolution notes.
   if (site.resolution_notes) {
     const notes = el(
       "label",
@@ -628,13 +671,12 @@ function complaintCard(row) {
   return card;
 }
 
-// Search, filters and sorting
+// ======================================================
+// SEARCH, FILTERS AND SORTING
+// ======================================================
 
 function filtered() {
-  const q = $("search")
-    .value
-    .trim()
-    .toLowerCase();
+  const q = $("search").value.trim().toLowerCase();
 
   const fields = [
     "status",
@@ -652,24 +694,17 @@ function filtered() {
       row.location,
       row.category,
       row.department
-    ]
-      .join(" ")
-      .toLowerCase();
+    ].join(" ").toLowerCase();
 
     return (
       (!q || text.includes(q)) &&
 
-      fields.every(
-        field =>
-          !$(field + "-filter").value ||
-          row[field] ===
-            $(field + "-filter").value
+      fields.every(field =>
+        !$(field + "-filter").value ||
+        row[field] === $(field + "-filter").value
       ) &&
 
-      (
-        !$("overdue-filter")?.checked ||
-        overdue(row)
-      )
+      (!$("overdue-filter")?.checked || overdue(row))
     );
   });
 
@@ -684,13 +719,11 @@ function filtered() {
     }
 
     if (sort === "urgent") {
-      const rank = row =>
-        row.status === "Resolved"
-          ? -1
-          : priorities.indexOf(row.priority);
+      const sortRank = row =>
+        row.status === "Resolved" ? -1 : rank(row);
 
       return (
-        rank(b) - rank(a) ||
+        sortRank(b) - sortRank(a) ||
 
         Number(overdue(b)) -
         Number(overdue(a)) ||
@@ -710,7 +743,9 @@ function filtered() {
   return rows;
 }
 
-// Render dashboard and complaint list
+// ======================================================
+// RENDER DASHBOARD
+// ======================================================
 
 function render() {
   if (!site) return;
@@ -720,6 +755,7 @@ function render() {
 
   fillOptions(
     $("location-filter"),
+
     [
       ...new Set(
         complaints.map(x => x.location)
@@ -729,6 +765,7 @@ function render() {
 
   fillOptions(
     $("category-filter"),
+
     [
       ...new Set([
         ...site.categories,
@@ -782,14 +819,14 @@ function render() {
     "Page " + currentPage + " of " + totalPages
   );
 
-  $("previous").disabled =
-    currentPage <= 1;
+  $("previous").disabled = currentPage <= 1;
 
-  $("next").disabled =
-    currentPage >= totalPages;
+  $("next").disabled = currentPage >= totalPages;
 }
 
-// Load complaints and deployed settings
+// ======================================================
+// LOAD APPLICATION DATA
+// ======================================================
 
 async function load() {
   try {
@@ -802,6 +839,10 @@ async function load() {
     departments = config.departments;
     complaints = rows;
 
+    if (!draft) {
+      initRules();
+    }
+
     render();
 
   } catch (error) {
@@ -809,39 +850,39 @@ async function load() {
   }
 }
 
-// Filter event listeners
-
-for (const id of [
-  "search",
-  "status-filter",
-  "category-filter",
-  "priority-filter",
-  "department-filter",
-  "location-filter",
-  "sort",
-  "overdue-filter"
-]) {
-  $(id)?.addEventListener(
-    id === "search" ? "input" : "change",
-    () => {
-      currentPage = 1;
-
-      render();
-    }
-  );
-}
-
-// Clear all filters
-
-$("clear-filters").addEventListener("click", () => {
-  for (const id of [
+for (
+  const id of [
     "search",
     "status-filter",
     "category-filter",
     "priority-filter",
     "department-filter",
-    "location-filter"
-  ]) {
+    "location-filter",
+    "sort",
+    "overdue-filter"
+  ]
+) {
+  $(id)?.addEventListener(
+    id === "search" ? "input" : "change",
+
+    () => {
+      currentPage = 1;
+      render();
+    }
+  );
+}
+
+$("clear-filters").addEventListener("click", () => {
+  for (
+    const id of [
+      "search",
+      "status-filter",
+      "category-filter",
+      "priority-filter",
+      "department-filter",
+      "location-filter"
+    ]
+  ) {
     $(id).value = "";
   }
 
@@ -849,33 +890,30 @@ $("clear-filters").addEventListener("click", () => {
     $("overdue-filter").checked = false;
   }
 
-  $("sort").value =
-    site?.urgent_first
-      ? "urgent"
-      : "newest";
+  $("sort").value = site?.urgent_first
+    ? "urgent"
+    : "newest";
 
   currentPage = 1;
 
   render();
 });
 
-// Pagination
-
 $("previous").addEventListener("click", () => {
   currentPage--;
-
   render();
 });
 
 $("next").addEventListener("click", () => {
   currentPage++;
-
   render();
 });
 
 $("refresh").addEventListener("click", load);
 
-// Administrator deployment management
+// ======================================================
+// ADVANCED FEATURE SETTINGS
+// ======================================================
 
 const form = $("deployment-form");
 
@@ -883,16 +921,395 @@ const submit = form.querySelector(
   "button[type=submit]"
 );
 
+let draft = null;
+
+function ruleMessage(text, error = false) {
+  set("rule-message", text);
+
+  $("rule-message").className = error
+    ? "error"
+    : "success";
+}
+
+function initRules() {
+  draft = {
+    workflow: [...site.workflow],
+
+    priority_levels: site.priority_levels.map(
+      tier => ({ ...tier })
+    ),
+
+    departments: [...site.departments],
+
+    department_routes: {
+      ...site.department_routes
+    }
+  };
+
+  renderRules();
+
+  submit.disabled = false;
+}
+
+function button(label, action, disabled = false) {
+  const b = el(
+    "button",
+    label,
+    "secondary rule-button"
+  );
+
+  b.type = "button";
+
+  b.disabled = disabled;
+
+  b.addEventListener("click", action);
+
+  return b;
+}
+
+function move(list, index, delta) {
+  const other = index + delta;
+
+  if (
+    other < 0 ||
+    other >= list.length
+  ) {
+    return;
+  }
+
+  [list[index], list[other]] = [
+    list[other],
+    list[index]
+  ];
+
+  renderRules();
+}
+
+// ======================================================
+// FEATURE 1: CUSTOM WORKFLOW DESIGNER
+// ======================================================
+
+function renderRules() {
+  const stages = $("workflow-editor");
+
+  stages.replaceChildren();
+
+  draft.workflow.forEach((name, i) => {
+    const row = el("div", undefined, "rule-row");
+
+    const title = el(
+      "strong",
+      (i + 1) + ". " + name
+    );
+
+    const actions = el(
+      "div",
+      undefined,
+      "rule-actions"
+    );
+
+    const last = draft.workflow.length - 1;
+
+    actions.append(
+      button(
+        "↑",
+
+        () => move(draft.workflow, i, -1),
+
+        i <= 1 || i === last
+      ),
+
+      button(
+        "↓",
+
+        () => move(draft.workflow, i, 1),
+
+        i === 0 || i >= last - 1
+      )
+    );
+
+    // Allow removal of newly created draft stages only.
+    if (!site.workflow.includes(name)) {
+      actions.append(
+        button("Remove", () => {
+          draft.workflow.splice(i, 1);
+          renderRules();
+        })
+      );
+    }
+
+    row.append(title, actions);
+
+    stages.append(row);
+  });
+
+  // ====================================================
+  // FEATURE 2: CUSTOM PRIORITY AND DEADLINE RULES
+  // ====================================================
+
+  const tiers = $("priority-editor");
+
+  tiers.replaceChildren();
+
+  draft.priority_levels.forEach((tier, i) => {
+    const row = el(
+      "div",
+      undefined,
+      "rule-row priority-rule"
+    );
+
+    const label = el(
+      "label",
+      "Deadline (hours)"
+    );
+
+    const hours = el("input");
+
+    hours.type = "number";
+    hours.min = 1;
+    hours.max = 720;
+    hours.step = 1;
+    hours.required = true;
+    hours.value = tier.hours;
+
+    hours.addEventListener("input", () => {
+      tier.hours = hours.value === ""
+        ? null
+        : Number(hours.value);
+    });
+
+    label.append(hours);
+
+    const actions = el(
+      "div",
+      undefined,
+      "rule-actions"
+    );
+
+    actions.append(
+      button(
+        "↑",
+
+        () => move(
+          draft.priority_levels,
+          i,
+          -1
+        ),
+
+        i === 0
+      ),
+
+      button(
+        "↓",
+
+        () => move(
+          draft.priority_levels,
+          i,
+          1
+        ),
+
+        i === draft.priority_levels.length - 1
+      )
+    );
+
+    if (
+      !site.priority_levels.some(
+        t => t.name === tier.name
+      )
+    ) {
+      actions.append(
+        button("Remove", () => {
+          draft.priority_levels.splice(i, 1);
+          renderRules();
+        })
+      );
+    }
+
+    row.append(
+      el("strong", (i + 1) + ". " + tier.name),
+
+      label,
+
+      actions
+    );
+
+    tiers.append(row);
+  });
+
+  // ====================================================
+  // FEATURE 3: DEPARTMENT ROUTING MATRIX
+  // ====================================================
+
+  set(
+    "team-list",
+    "Configured teams: " +
+      draft.departments.join(", ")
+  );
+
+  const routing = $("routing-editor");
+
+  routing.replaceChildren();
+
+  for (const category of site.categories) {
+    const row = el(
+      "label",
+      undefined,
+      "rule-row route-rule"
+    );
+
+    const select = el("select");
+
+    for (const team of draft.departments) {
+      const option = el("option", team);
+
+      option.value = team;
+
+      select.append(option);
+    }
+
+    select.value =
+      draft.department_routes[category] ||
+      "Unassigned";
+
+    select.addEventListener("change", () => {
+      draft.department_routes[category] =
+        select.value;
+    });
+
+    row.append(
+      el("strong", category),
+      select
+    );
+
+    routing.append(row);
+  }
+
+  const newTeam = $("new-category-team");
+
+  const previous = newTeam.value;
+
+  newTeam.replaceChildren();
+
+  for (const team of draft.departments) {
+    const option = el("option", team);
+
+    option.value = team;
+
+    newTeam.append(option);
+  }
+
+  newTeam.value = draft.departments.includes(previous)
+    ? previous
+    : "Unassigned";
+}
+
+// ======================================================
+// ADD NEW WORKFLOW, PRIORITY AND DEPARTMENT
+// ======================================================
+
+function addName(inputId, list, limit, insert) {
+  if (!draft) return;
+
+  const input = $(inputId);
+
+  const name = input.value.trim();
+
+  if (
+    !name ||
+
+    name.length > 40 ||
+
+    list.some(
+      n => n.toLowerCase() === name.toLowerCase()
+    ) ||
+
+    list.length >= limit
+  ) {
+    ruleMessage(
+      "Enter a unique name of 1–40 characters, within the configured limit.",
+
+      true
+    );
+
+    return;
+  }
+
+  insert(name);
+
+  input.value = "";
+
+  ruleMessage(
+    "Draft updated. Save & deploy to activate it."
+  );
+
+  renderRules();
+}
+
+$("add-stage").addEventListener("click", () => {
+  if (draft) {
+    addName(
+      "new-stage",
+
+      draft.workflow,
+
+      12,
+
+      name => draft.workflow.splice(
+        draft.workflow.length - 1,
+        0,
+        name
+      )
+    );
+  }
+});
+
+$("add-priority").addEventListener("click", () => {
+  if (draft) {
+    addName(
+      "new-priority",
+
+      draft.priority_levels.map(
+        tier => tier.name
+      ),
+
+      10,
+
+      name => draft.priority_levels.push({
+        name,
+
+        hours: draft.priority_levels.at(-1).hours
+      })
+    );
+  }
+});
+
+$("add-department").addEventListener("click", () => {
+  if (draft) {
+    addName(
+      "new-department",
+
+      draft.departments,
+
+      24,
+
+      name => draft.departments.push(name)
+    );
+  }
+});
+
+// ======================================================
+// DEPLOYMENT CENTRE
+// ======================================================
+
 function releaseMessage(text, error = false) {
   set("deploy-message", text);
 
-  $("deploy-message").className =
-    error ? "error" : "success";
+  $("deploy-message").className = error
+    ? "error"
+    : "success";
 
   set("release-state", text);
 }
-
-// GitHub commit tracking
 
 function recordCommit(commit) {
   set(
@@ -915,7 +1332,9 @@ function stopWatching() {
   watcher = null;
 }
 
-// Application health monitoring
+// ======================================================
+// APPLICATION HEALTH MONITORING
+// ======================================================
 
 async function health() {
   try {
@@ -931,10 +1350,7 @@ async function health() {
 
     set("release-health", "Healthy");
 
-    set(
-      "release-version",
-      result.version
-    );
+    set("release-version", result.version);
 
     if (
       watcher === null &&
@@ -946,22 +1362,17 @@ async function health() {
     }
 
   } catch (_) {
-    set(
-      "health",
-      "● Service unavailable"
-    );
+    set("health", "● Service unavailable");
 
-    $("health").className =
-      "health offline";
+    $("health").className = "health offline";
 
-    set(
-      "release-health",
-      "Unavailable"
-    );
+    set("release-health", "Unavailable");
   }
 }
 
-// Monitor Jenkins deployment using the live version
+// ======================================================
+// MONITOR JENKINS DEPLOYMENT
+// ======================================================
 
 function watch(commit) {
   stopWatching();
@@ -972,55 +1383,51 @@ function watch(commit) {
 
   watcher = setInterval(async () => {
     if (
-      Date.now() - start >
-      15 * 60 * 1000
+      Date.now() - start > 15 * 60 * 1000
     ) {
       stopWatching();
 
       submit.disabled = false;
 
       releaseMessage(
-        "Not confirmed after 15 minutes. " +
-        "Check Jenkins before retrying.",
+        "Not confirmed after 15 minutes. Check Jenkins before retrying.",
+
         true
       );
 
       return;
     }
 
-    if (checking) {
-      return;
-    }
+    if (checking) return;
 
     checking = true;
 
     try {
       const h = await api("/health");
 
-      const ver = String(
+      const version = String(
         h.version || ""
       ).toLowerCase();
 
       if (
         h.status === "ok" &&
 
-        /^[a-f0-9]{7,40}$/.test(ver) &&
+        /^[a-f0-9]{7,40}$/.test(version) &&
 
-        commit.toLowerCase().startsWith(ver)
+        commit.toLowerCase().startsWith(version)
       ) {
         stopWatching();
 
         releaseMessage(
-          "New release is healthy. " +
-          "Sign in again after reload."
+          "New release is healthy. Sign in again after reload."
         );
 
         location.reload();
       }
 
     } catch (_) {
-      // The application may temporarily be
-      // unavailable during container replacement.
+      // Temporary unavailability is expected
+      // while replacing the Docker container.
 
     } finally {
       checking = false;
@@ -1029,15 +1436,19 @@ function watch(commit) {
   }, 5000);
 }
 
-// Save administrator settings and trigger CI/CD
+// ======================================================
+// SAVE SETTINGS AND TRIGGER CI/CD PIPELINE
+// ======================================================
 
 form.addEventListener("submit", async event => {
   event.preventDefault();
 
+  if (!draft) return;
+
   submit.disabled = true;
 
   releaseMessage(
-    "Submitting configuration to GitHub..."
+    "Submitting configuration to GitHub…"
   );
 
   const fields = form.elements;
@@ -1055,10 +1466,28 @@ form.addEventListener("submit", async event => {
 
     overdue_hours: Number(
       fields.overdue_hours.value
-    )
+    ),
+
+    // Custom workflow configuration.
+    workflow: draft.workflow,
+
+    // Priority-specific resolution deadlines.
+    priority_levels: draft.priority_levels,
+
+    // Department configuration.
+    departments: draft.departments,
+
+    // Automatic routing rules.
+    department_routes: {
+      ...draft.department_routes
+    }
   };
 
-  // All eight deployable feature settings
+  if (payload.new_category.trim()) {
+    payload.department_routes[
+      payload.new_category.trim()
+    ] = $("new-category-team").value;
+  }
 
   for (const field of flagNames) {
     payload[field] = fields[field].checked;
@@ -1067,6 +1496,7 @@ form.addEventListener("submit", async event => {
   try {
     const result = await api(
       "/api/deploy",
+
       {
         method: "POST",
 
@@ -1092,8 +1522,7 @@ form.addEventListener("submit", async event => {
       !(/^[a-f0-9]{40}$/i.test(result.commit))
     ) {
       throw Error(
-        "Unexpected deployment response; " +
-        "check GitHub."
+        "Unexpected deployment response; check GitHub."
       );
     }
 
@@ -1108,8 +1537,7 @@ form.addEventListener("submit", async event => {
     } catch (_) {}
 
     releaseMessage(
-      "Committed to GitHub. Waiting for " +
-      "Jenkins and container deployment."
+      "Committed to GitHub. Waiting for Jenkins and container deployment."
     );
 
     watch(result.commit);
@@ -1117,10 +1545,7 @@ form.addEventListener("submit", async event => {
     location.hash = "deployment";
 
   } catch (error) {
-    releaseMessage(
-      error.message,
-      true
-    );
+    releaseMessage(error.message, true);
 
     submit.disabled = false;
 
@@ -1131,7 +1556,9 @@ form.addEventListener("submit", async event => {
   }
 });
 
-// Restore last requested release in this browser
+// ======================================================
+// RESTORE PREVIOUS DEPLOYMENT INFORMATION
+// ======================================================
 
 try {
   const commit = sessionStorage.getItem(
@@ -1160,15 +1587,16 @@ try {
 
     } else {
       releaseMessage(
-        "Previous request recorded. " +
-        "Check Jenkins for its outcome."
+        "Previous request recorded. Check Jenkins for its outcome."
       );
     }
   }
 
 } catch (_) {}
 
-// Initialize the professional dashboard
+// ======================================================
+// INITIALIZE APPLICATION
+// ======================================================
 
 load();
 
