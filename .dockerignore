@@ -1,0 +1,11 @@
+.git/
+.gitignore
+.venv/
+**/__pycache__/
+data/
+*.db
+.env
+.env.*
+scripts/
+Jenkinsfile
+README.md

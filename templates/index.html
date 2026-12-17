@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CampusFix | Campus support</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="logo">CF</span><div><strong>CampusFix</strong><small>Campus support desk</small></div></div>
+    <div class="system"><span id="health" class="health">Checking service…</span><small>Version <code>{{ version }}</code></small></div>
+  </header>
+  <main>
+    <div class="intro"><div><p class="eyebrow">Campus services</p><h1>Complaint dashboard</h1><p>Report campus issues and follow their progress in one place.</p></div><a class="primary" href="#report">+ Report an issue</a></div>
+    <section class="stats" aria-label="Complaint statistics">
+      <article><span>Total complaints</span><strong id="total">0</strong></article>
+      <article class="pending"><span>Pending</span><strong id="pending">0</strong></article>
+      <article class="progress"><span>In progress</span><strong id="progress">0</strong></article>
+      <article class="resolved"><span>Resolved</span><strong id="resolved">0</strong></article>
+    </section>
+    <div class="workspace">
+      <section class="panel" id="report">
+        <h2>Report a complaint</h2><p class="muted">Provide enough detail to help the support team.</p>
+        <form id="complaint-form">
+          <label>Issue title<input name="title" maxlength="100" placeholder="e.g. Projector not working" required></label>
+          <label>Category<select name="category" required><option value="">Choose category</option>{% for category in categories %}<option>{{ category }}</option>{% endfor %}</select></label>
+          <label>Location<input name="location" maxlength="100" placeholder="e.g. CSE lab 2" required></label>
+          <label>Priority<select name="priority">{% for priority in priorities %}<option{% if priority == 'Medium' %} selected{% endif %}>{{ priority }}</option>{% endfor %}</select></label>
+          <label>Description<textarea name="description" maxlength="500" rows="4" placeholder="Describe the issue..." required></textarea></label>
+          <button class="primary" type="submit">Submit complaint</button>
+        </form>
+        <p id="message" role="status" aria-live="polite"></p>
+      </section>
+      <section class="panel tracker">
+        <div class="tracker-head"><div><h2>Complaint tracker</h2><p class="muted">Review issues and update their status.</p></div><button id="refresh" class="secondary">Refresh</button></div>
+        <div class="filters">
+          <label>Status<select id="status-filter"><option value="">All statuses</option>{% for status in statuses %}<option>{{ status }}</option>{% endfor %}</select></label>
+          <label>Category<select id="category-filter"><option value="">All categories</option>{% for category in categories %}<option>{{ category }}</option>{% endfor %}</select></label>
+        </div>
+        <div id="complaints" class="complaints" aria-live="polite"><p class="muted">Loading complaints…</p></div>
+      </section>
+    </div>
+    <footer>CampusFix · Local educational prototype. Do not enter personal or sensitive information.</footer>
+  </main>
+</body>
+</html>
