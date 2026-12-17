@@ -30,13 +30,12 @@
   {% else %}
   <header>
     <div class="brand"><span class="logo">CF</span><div><strong>{{ site.name }}</strong><small>Campus administration</small></div></div>
-    <nav aria-label="Main navigation"><a href="#dashboard">Dashboard</a><a href="#report">Log issue</a><a href="#deploy">Manage features</a></nav>
+    <nav aria-label="Main navigation"><a href="#dashboard">Dashboard</a><a href="#deploy">Manage features</a></nav>
     <div class="system"><span id="health" class="health">Checking service…</span><small>Deployed version <code id="app-version">{{ version }}</code></small><form action="{{ url_for('logout') }}" method="post" class="logout-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="logout-button" type="submit">Sign out</button></form></div>
   </header>
   <main id="dashboard">
     <div class="intro">
       <div><p class="eyebrow">Administration</p><h1>Campus operations dashboard</h1><p>{{ site.announcement }}</p></div>
-      <a class="primary" href="#report">+ Log campus issue</a>
     </div>
     <section class="stats" aria-label="Complaint statistics">
       <article><span>Total complaints</span><strong id="total">0</strong></article>
@@ -53,18 +52,6 @@
     {% endif %}
 
     <div class="workspace">
-      <section class="panel" id="report">
-        <h2>Register a campus issue</h2><p class="muted">Record an issue received from a student or staff member.</p>
-        <form id="complaint-form">
-          <label>Issue title<input name="title" maxlength="100" placeholder="e.g. Projector not working" required></label>
-          <label>Category<select name="category" required><option value="">Choose category</option>{% for category in categories %}<option>{{ category }}</option>{% endfor %}</select></label>
-          <label>Location<input name="location" maxlength="100" placeholder="e.g. CSE lab 2" required></label>
-          <label>Priority<select name="priority">{% for priority in priorities %}<option{% if priority == 'Medium' %} selected{% endif %}>{{ priority }}</option>{% endfor %}</select></label>
-          <label>Description<textarea name="description" maxlength="500" rows="4" placeholder="Describe the issue..." required></textarea></label>
-          <button class="primary" type="submit">Register complaint</button>
-        </form>
-        <p id="message" role="status" aria-live="polite"></p>
-      </section>
       <section class="panel tracker">
         <div class="tracker-head"><div><h2>Complaint tracker</h2><p class="muted">Review issues and update their status.</p></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
         {% if site.highlight_high_priority %}<p class="feature-notice">Unresolved high-priority complaints are highlighted and shown first.</p>{% endif %}
@@ -72,6 +59,7 @@
           <label>Status<select id="status-filter"><option value="">All statuses</option>{% for status in statuses %}<option>{{ status }}</option>{% endfor %}</select></label>
           <label>Category<select id="category-filter"><option value="">All categories</option>{% for category in categories %}<option>{{ category }}</option>{% endfor %}</select></label>
         </div>
+        <p id="message" role="status" aria-live="polite"></p>
         <div id="complaints" class="complaints" aria-live="polite"><p class="muted">Loading complaints…</p></div>
       </section>
     </div>

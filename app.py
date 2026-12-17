@@ -281,16 +281,49 @@ def create_app(test_config=None):
     @app.patch("/api/complaints/<int:complaint_id>")
     def update_status(complaint_id):
         data = request.get_json(silent=True)
-        if not isinstance(data, dict) or data.get("status") not in STATUSES:
-            return jsonify(error="Choose a valid status."), 400
-        with closing(connect()) as db, db:
-            cursor = db.execute("UPDATE complaints SET status = ? WHERE id = ?",
-                                (data["status"], complaint_id))
-            if cursor.rowcount == 0:
-                return jsonify(error="Complaint not found."), 404
-            row = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
-        return jsonify(dict(row))
 
+        allowed = {
+            "status": STATUSES,
+            "priority": PRIORITIES,
+            "category": site["categories"],
+        }
+
+        if (
+            not isinstance(data, dict)
+            or not data
+            or not set(data).issubset(allowed)
+        ):
+            return jsonify(error="Invalid update."), 400
+
+        for field, value in data.items():
+            if value not in allowed[field]:
+                return jsonify(
+                    error=f"Choose a valid {field}."
+                ), 400
+
+        assignments = ", ".join(
+            f"{field} = ?" for field in data
+        )
+
+        values = list(data.values()) + [complaint_id]
+
+        with closing(connect()) as db, db:
+            cursor = db.execute(
+                f"UPDATE complaints SET {assignments} WHERE id = ?",
+                values
+            )
+
+            if cursor.rowcount == 0:
+                return jsonify(
+                    error="Complaint not found."
+                ), 404
+
+            row = db.execute(
+                "SELECT * FROM complaints WHERE id = ?",
+                (complaint_id,)
+            ).fetchone()
+
+        return jsonify(dict(row))
     @app.post("/api/deploy")
     def deploy():
         # Only this admin endpoint can request a source-code configuration commit.

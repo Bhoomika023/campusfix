@@ -1,7 +1,6 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const form = $("complaint-form");
 
 let complaints = [];
 
@@ -10,7 +9,9 @@ const statuses = ["Pending", "In progress", "Resolved"];
 const highlightHigh =
   document.body.classList.contains("highlight-high");
 
-const deployedCategories = [...form.elements.category.options]
+const deployedCategories = [
+  ...$("category-filter").options
+]
   .map(option => option.value)
   .filter(Boolean);
 
@@ -252,61 +253,65 @@ function render() {
 
     const description = element("p", row.description);
 
-    const bottom = element(
-      "div",
-      undefined,
-      "issue-bottom"
-    );
+const bottom = element(
+  "div",
+  undefined,
+  "issue-bottom"
+);
 
-    const select = element("select");
+function createControl(labelText, field, options) {
+  const label = element("label", labelText);
+  const select = element("select");
 
-    select.setAttribute(
-      "aria-label",
-      "Status of complaint " + row.id
-    );
+  for (const value of options) {
+    const option = element("option", value);
+    option.value = value;
+    select.append(option);
+  }
 
-    for (const status of statuses) {
-      const option = element("option", status);
-      option.value = status;
-      select.append(option);
+  select.value = row[field];
+
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+
+    try {
+      await api("/api/complaints/" + row.id, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          [field]: select.value
+        })
+      });
+
+      message(labelText + " updated successfully.");
+
+      await load();
+
+    } catch (error) {
+      message(error.message, true);
+      select.value = row[field];
+      select.disabled = false;
     }
+  });
 
-    select.value = row.status;
+  label.append(select);
+  return label;
+}
 
-    select.addEventListener("change", async () => {
-      select.disabled = true;
-
-      try {
-        await api("/api/complaints/" + row.id, {
-          method: "PATCH",
-
-          headers: {
-            "Content-Type": "application/json"
-          },
-
-          body: JSON.stringify({
-            status: select.value
-          })
-        });
-
-        await load();
-
-      } catch (err) {
-        message(err.message, true);
-        select.value = row.status;
-        select.disabled = false;
-      }
-    });
-
-    bottom.append(
-      element(
-        "small",
-        "#" + row.id + " · " + row.created_at + " UTC"
-      ),
-      select
-    );
-
-    card.append(head, meta, description, bottom);
+bottom.append(
+  element("small", "#" + row.id),
+  createControl("Status", "status", statuses),
+  createControl("Priority", "priority", [
+    "Low",
+    "Medium",
+    "High"
+  ]),
+  createControl("Category", "category", [
+    ...new Set([...deployedCategories, row.category])
+  ])
+);
     container.append(card);
   }
 }
@@ -329,41 +334,6 @@ async function load() {
 
   checkHealth();
 }
-
-// Register a new complaint
-
-form.addEventListener("submit", async event => {
-  event.preventDefault();
-
-  const submit = form.querySelector("button");
-  submit.disabled = true;
-
-  try {
-    const data = Object.fromEntries(new FormData(form));
-
-    await api("/api/complaints", {
-      method: "POST",
-
-      headers: {
-        "Content-Type": "application/json"
-      },
-
-      body: JSON.stringify(data)
-    });
-
-    form.reset();
-
-    message("Complaint registered successfully.");
-
-    await load();
-
-  } catch (err) {
-    message(err.message, true);
-
-  } finally {
-    submit.disabled = false;
-  }
-});
 
 // Dashboard filters
 

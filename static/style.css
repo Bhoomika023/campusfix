@@ -62,3 +62,19 @@ html{scroll-behavior:smooth}
 .logout-form{display:block;margin:0}
 .logout-button{background:transparent;border:1px solid #ffffff55;color:#fff;font-size:12px;padding:5px 10px}
 .logout-button:hover{background:#ffffff20}
+.workspace {
+    grid-template-columns: 1fr;
+}
+
+.issue-bottom label {
+    flex: 1;
+    min-width: 140px;
+}
+
+.issue-bottom select {
+    width: 100%;
+}
+
+.issue-bottom {
+    flex-wrap: wrap;
+}
