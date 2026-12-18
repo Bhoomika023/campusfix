@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from app import (
     BASE_CATEGORIES, DEFAULT_SITE, FEATURES, DEPARTMENTS, create_app, read_site_config,
-    replace_site_config, validate_site, complaint_deadline, valid_transition,
+    replace_site_config, validate_site, complaint_deadline, valid_transition, prepare_release, automation_updates,
 )
 
 ADMIN_KEY = "unit-test-admin-key-12345"
@@ -27,11 +27,12 @@ class CampusFixTests(unittest.TestCase):
         }.get(filename, ""))
         self.secrets_patch.start()
         self.addCleanup(self.secrets_patch.stop)
-        self.app = create_app({
-            "TESTING": True,
-            "DATABASE": str(Path(self.temp.name) / "test.db"),
-            "VERSION": "test",
-        })
+        with patch("app.read_site_config", return_value=copy.deepcopy(DEFAULT_SITE)):
+            self.app = create_app({
+                "TESTING": True,
+                "DATABASE": str(Path(self.temp.name) / "test.db"),
+                "VERSION": "test",
+            })
         self.client = self.app.test_client()
         self.login(self.client)
         self.valid = {
@@ -57,8 +58,15 @@ class CampusFixTests(unittest.TestCase):
         with client.session_transaction() as session:
             return {"X-CSRF-Token": session["csrf"]}
 
-    def post(self, url, data):
+    def raw_post(self, url, data):
         return self.client.post(url, json=data, headers=self.headers())
+
+    def post(self, url, data):
+        if url == "/api/deploy" and data.get("admin_key") == ADMIN_KEY:
+            preview = self.raw_post("/api/deploy/preview", data)
+            if preview.status_code == 200:
+                data = {**data, "preview_hash": preview.json["hash"]}
+        return self.raw_post(url, data)
 
     def patch_status(self, complaint_id, status):
         return self.client.patch(
@@ -80,13 +88,13 @@ class CampusFixTests(unittest.TestCase):
             **{field: current[field] for field in FEATURES},
             "overdue_hours": current["overdue_hours"],
             **{field: copy.deepcopy(current[field]) for field in
-               ("workflow", "priority_levels", "departments", "department_routes")},
+               ("workflow", "priority_levels", "departments", "department_routes", "fallback_department",
+                "custom_fields", "automation_rules", "resolution_policies")},
         }
 
     def remote_file(self, site=None):
         html = (Path(self.app.root_path) / "templates" / "index.html").read_text(encoding="utf-8")
-        if site is not None:
-            html = replace_site_config(html, site)
+        html = replace_site_config(html, self.site() if site is None else site)
         return {
             "encoding": "base64",
             "content": base64.b64encode(html.encode("utf-8")).decode("ascii"),
@@ -459,6 +467,182 @@ class CampusFixTests(unittest.TestCase):
         response = self.post("/api/deploy", self.deploy_payload())
         self.assertEqual(response.status_code, 409)
         self.assertEqual(github.call_count, 1)
+
+
+    def test_preview_requires_auth_and_csrf(self):
+        self.assertEqual(self.app.test_client().post("/api/deploy/preview", json={}).status_code, 401)
+        self.assertEqual(self.client.post("/api/deploy/preview", json={}).status_code, 403)
+
+    @patch("app.github_request")
+    def test_preview_migration_and_release_non_destructive(self, github):
+        row = self.post("/api/complaints", self.valid).json
+        payload = self.deploy_payload()
+        payload["workflow"] = ["Pending", "Inspection", "Resolved"]
+        payload["priority_levels"] = [{"name": "Low", "hours": 96}, {"name": "Urgent", "hours": 12}]
+        payload["departments"].remove("Infrastructure")
+        payload["department_routes"]["Classroom"] = "Campus Administration"
+        payload["replacements"] = {"status": {"In progress": "Inspection"},
+                                   "priority": {"Medium": "Low", "High": "Urgent"},
+                                   "department": {"Infrastructure": "Campus Administration"}}
+        preview = self.post("/api/deploy/preview", payload)
+        self.assertEqual(preview.status_code, 200, preview.json)
+        self.assertEqual(preview.json["affected_complaints"], 1)
+        self.assertEqual(preview.json["deadline_changes"], 1)
+        self.assertEqual(self.client.get("/api/complaints").json[0]["priority"], "High")
+        github.assert_not_called()
+        github.side_effect = [self.remote_file(), {"commit": {"sha": FAKE_COMMIT}}]
+        response = self.post("/api/deploy", payload)
+        self.assertEqual(response.status_code, 202, response.json)
+        config = read_site_config(base64.b64decode(github.call_args.args[2]["content"]).decode())
+        self.assertEqual(config["aliases"]["priority"]["High"], "Urgent")
+        with patch("app.read_site_config", return_value=config):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        client = app.test_client()
+        self.login(client)
+        migrated = client.get("/api/complaints").json[0]
+        self.assertEqual(migrated["id"], row["id"])
+        self.assertEqual(migrated["priority"], "Urgent")
+        self.assertEqual(migrated["department"], "Campus Administration")
+        with sqlite3.connect(self.app.config["DATABASE"]) as db:
+            self.assertEqual(db.execute("SELECT priority, department FROM complaints").fetchone(), ("High", "Infrastructure"))
+
+    def test_missing_replacement_and_protected_stages(self):
+        payload = self.deploy_payload()
+        payload["workflow"] = ["Pending", "Resolved"]
+        self.assertEqual(self.post("/api/deploy/preview", payload).status_code, 400)
+        payload["replacements"] = {"status": {"In progress": "Resolved"}}
+        self.assertEqual(self.post("/api/deploy/preview", payload).status_code, 400)
+        payload["replacements"] = {"status": {"In progress": "Pending"}}
+        self.assertEqual(self.post("/api/deploy/preview", payload).status_code, 200)
+        payload["workflow"] = ["Resolved"]
+        self.assertEqual(self.post("/api/deploy/preview", payload).status_code, 400)
+
+    @patch("app.github_request")
+    def test_unpreviewed_and_stale_config_cannot_deploy(self, github):
+        payload = self.deploy_payload()
+        raw = self.raw_post("/api/deploy", payload)
+        self.assertEqual(raw.status_code, 409)
+        payload["preview_hash"] = self.post("/api/deploy/preview", payload).json["hash"]
+        payload["announcement"] = "Changed after preview"
+        self.assertEqual(self.raw_post("/api/deploy", payload).status_code, 409)
+        github.assert_not_called()
+
+    def enterprise_site(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        config["priority_levels"] = [{"name": "Low", "hours": 96}, {"name": "Medium", "hours": 48},
+                                     {"name": "High", "hours": 24}, {"name": "Critical", "hours": 4}]
+        config["automation_rules"] = [{"name": "Electrical priority", "field": "category", "operator": "equals",
+                                       "value": "Electricity", "action": "priority", "target": "Critical", "enabled": True}]
+        config["custom_fields"] = [
+            {"id": "f_0000000000000001", "label": "Safety checked", "type": "checkbox",
+             "category": "Electricity", "options": [], "required": False},
+            {"id": "f_0000000000000002", "label": "Repair cost", "type": "number",
+             "category": "", "options": [], "required": True},
+        ]
+        config["resolution_policies"] = [
+            {"name": "Safety inspection required", "scope": "category", "value": "Electricity",
+             "requirement": "field_checked", "field_id": "f_0000000000000001"},
+            {"name": "Notes required", "scope": "all", "value": "", "requirement": "notes", "field_id": ""}
+        ]
+        return validate_site(config)
+
+    def client_for(self, config):
+        with patch("app.read_site_config", return_value=config):
+            app = create_app({"TESTING": True, "DATABASE": self.app.config["DATABASE"]})
+        client = app.test_client()
+        self.login(client)
+        return client
+
+    def test_automation_and_resolution_policy(self):
+        client = self.client_for(self.enterprise_site())
+        headers = self.headers(client)
+        row = client.post("/api/complaints", json={**self.valid, "category": "Electricity"}, headers=headers).json
+        self.assertEqual(row["priority"], "Critical")
+        url = f"/api/complaints/{row['id']}"
+        self.assertEqual(client.patch(url, json={"status": "Resolved"}, headers=headers).status_code, 400)
+        self.assertEqual(client.patch(url, json={"custom_values": {"f_0000000000000002": "not a number"}}, headers=headers).status_code, 400)
+        self.assertEqual(client.patch(url, json={"custom_values": {"f_0000000000000002": 200, "f_0000000000000001": False}, "resolution_notes": "Fixed"}, headers=headers).status_code, 200)
+        self.assertEqual(client.patch(url, json={"status": "Resolved"}, headers=headers).status_code, 400)
+        self.assertEqual(client.patch(url, json={"custom_values": {"f_0000000000000001": True}}, headers=headers).status_code, 200)
+        self.assertEqual(client.patch(url, json={"status": "Resolved"}, headers=headers).status_code, 200)
+        self.assertIn(b"Repair cost", client.get("/api/complaints/export").data)
+
+    def test_bulk_automation_first_match(self):
+        row = self.post("/api/complaints", {**self.valid, "category": "Electricity"}).json
+        config = self.enterprise_site()
+        config["automation_rules"].append({**config["automation_rules"][0], "name": "Later rule", "target": "Low"})
+        client = self.client_for(config)
+        result = client.post("/api/automation/run", json={}, headers=self.headers(client))
+        self.assertEqual(result.json["updated"], 1)
+        self.assertEqual(client.get("/api/complaints").json[0]["priority"], "Critical")
+        self.assertEqual(client.post("/api/automation/run", json={}, headers=self.headers(client)).json["updated"], 0)
+
+    def test_custom_field_archive_and_retained_values(self):
+        config = self.enterprise_site()
+        client = self.client_for(config)
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        url = f"/api/complaints/{row['id']}"
+        self.assertEqual(client.patch(url, json={"custom_values": {"f_0000000000000002": 300}}, headers=self.headers(client)).status_code, 200)
+        retired = config["custom_fields"].pop()
+        config["archived_fields"].append(retired)
+        client = self.client_for(config)
+        item = client.get("/api/complaints").json[0]
+        self.assertEqual(item["custom_values"][retired["id"]], 300)
+        self.assertEqual(client.patch(url, json={"custom_values": {retired["id"]: 500}}, headers=self.headers(client)).status_code, 400)
+        self.assertIn(b"archived_custom_values", client.get("/api/complaints/export").data)
+
+    def test_incompatible_field_change_preview(self):
+        config = self.enterprise_site()
+        client = self.client_for(config)
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        client.patch(f"/api/complaints/{row['id']}", json={"custom_values": {"f_0000000000000002": 300}}, headers=self.headers(client))
+        payload = self.deploy_payload()
+        for name in ("workflow","priority_levels","departments","department_routes","fallback_department","custom_fields","automation_rules","resolution_policies"):
+            payload[name] = copy.deepcopy(config[name])
+        payload["custom_fields"][1]["type"] = "date"
+        preview = client.post("/api/deploy/preview", json=payload, headers=self.headers(client))
+        self.assertEqual(preview.status_code, 200, preview.json)
+        self.assertEqual(preview.json["invalid_custom_values"], 1)
+
+    def test_rule_and_policy_dangling_references_rejected(self):
+        config = self.enterprise_site()
+        config["automation_rules"][0]["target"] = "Nonexistent"
+        with self.assertRaises(ValueError):
+            validate_site(config)
+        config = self.enterprise_site()
+        config["custom_fields"].pop(0)
+        with self.assertRaises(ValueError):
+            validate_site(config)
+
+    def test_cumulative_aliases(self):
+        current = validate_site(copy.deepcopy(DEFAULT_SITE))
+        payload = self.deploy_payload()
+        payload["priority_levels"][-1]["name"] = "Urgent"
+        payload["replacements"] = {"priority": {"High": "Urgent"}}
+        first, _ = prepare_release(current, payload, [])
+        payload["priority_levels"][-1]["name"] = "Critical"
+        payload["replacements"] = {"priority": {"Urgent": "Critical"}}
+        second, _ = prepare_release(first, payload, [])
+        self.assertEqual(second["aliases"]["priority"], {"High": "Critical", "Urgent": "Critical"})
+
+    def test_overdue_rule_does_not_reduce_priority(self):
+        config = self.enterprise_site()
+        config["automation_rules"] = [{"name": "Escalate overdue", "field": "overdue_hours",
+            "operator": "at_least", "value": 1, "action": "priority", "target": "High", "enabled": True}]
+        from datetime import datetime, timezone
+        today = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        row = {"status": "Pending", "priority": "Critical", "created_at": "2026-12-01 00:00:00"}
+        self.assertEqual(automation_updates(row, config, today), {})
+        row["priority"] = "Low"
+        self.assertEqual(automation_updates(row, config, today), {"priority": "High"})
+
+    def test_fallback_route(self):
+        config = copy.deepcopy(DEFAULT_SITE)
+        config["department_routes"]["Classroom"] = None
+        config["fallback_department"] = "Campus Administration"
+        client = self.client_for(config)
+        row = client.post("/api/complaints", json=self.valid, headers=self.headers(client)).json
+        self.assertEqual(row["department"], "Campus Administration")
 
 
 if __name__ == "__main__":

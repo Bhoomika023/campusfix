@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CAMPUSFIX_CONFIG: eyJhbm5vdW5jZW1lbnQiOiAiQ2FtcHVzIG1haW50ZW5hbmNlIHJlcXVlc3RzIGFyZSBub3cgb3BlbiEiLCAiY2F0ZWdvcmllcyI6IFsiV2ktRmkiLCAiQ2xhc3Nyb29tIiwgIkxhYm9yYXRvcnkiLCAiRWxlY3RyaWNpdHkiLCAiU2FuaXRhdGlvbiIsICJPdGhlciIsICJEcmFpbmFnZSBwcm9ibGVtIl0sICJjc3ZfZXhwb3J0IjogdHJ1ZSwgImRlcGFydG1lbnRfYXNzaWdubWVudCI6IHRydWUsICJkZXBhcnRtZW50X3BlcmZvcm1hbmNlIjogdHJ1ZSwgImhpZ2hsaWdodF9oaWdoX3ByaW9yaXR5IjogZmFsc2UsICJuYW1lIjogIkNhbXB1c0ZpeCBTdHVkZW50IEhlbHBkZXNrIiwgIm92ZXJkdWVfaG91cnMiOiA3MiwgIm92ZXJkdWVfdHJhY2tpbmciOiB0cnVlLCAicmVzb2x1dGlvbl9ub3RlcyI6IHRydWUsICJzaG93X2FuYWx5dGljcyI6IGZhbHNlLCAidGhlbWUiOiAiYmx1ZSIsICJ1cmdlbnRfZmlyc3QiOiB0cnVlfQ== -->
+<!-- CAMPUSFIX_CONFIG: eyJhbm5vdW5jZW1lbnQiOiAiQ2FtcHVzIG1haW50ZW5hbmNlIHJlcXVlc3RzIGFyZSBub3cgb3BlbiEiLCAiY2F0ZWdvcmllcyI6IFsiV2ktRmkiLCAiQ2xhc3Nyb29tIiwgIkxhYm9yYXRvcnkiLCAiRWxlY3RyaWNpdHkiLCAiU2FuaXRhdGlvbiIsICJPdGhlciIsICJEcmFpbmFnZSBwcm9ibGVtIl0sICJjc3ZfZXhwb3J0IjogdHJ1ZSwgImRlcGFydG1lbnRfYXNzaWdubWVudCI6IHRydWUsICJkZXBhcnRtZW50X3BlcmZvcm1hbmNlIjogdHJ1ZSwgImRlcGFydG1lbnRfcm91dGVzIjogeyJDbGFzc3Jvb20iOiAiSW5mcmFzdHJ1Y3R1cmUiLCAiRHJhaW5hZ2UgcHJvYmxlbSI6ICJVbmFzc2lnbmVkIiwgIkVsZWN0cmljaXR5IjogIkVsZWN0cmljYWwgTWFpbnRlbmFuY2UiLCAiTGFib3JhdG9yeSI6ICJJVCBTdXBwb3J0IiwgIk90aGVyIjogIkNhbXB1cyBBZG1pbmlzdHJhdGlvbiIsICJTYW5pdGF0aW9uIjogIkhvdXNla2VlcGluZyIsICJXaS1GaSI6ICJJVCBTdXBwb3J0In0sICJkZXBhcnRtZW50cyI6IFsiVW5hc3NpZ25lZCIsICJJVCBTdXBwb3J0IiwgIkVsZWN0cmljYWwgTWFpbnRlbmFuY2UiLCAiSW5mcmFzdHJ1Y3R1cmUiLCAiSG91c2VrZWVwaW5nIiwgIldhdGVyIE1haW50ZW5hbmNlIiwgIkNhbXB1cyBBZG1pbmlzdHJhdGlvbiIsICJhZG1pbiJdLCAiaGlnaGxpZ2h0X2hpZ2hfcHJpb3JpdHkiOiBmYWxzZSwgIm5hbWUiOiAiQ2FtcHVzRml4IFN0dWRlbnQgSGVscGRlc2siLCAib3ZlcmR1ZV9ob3VycyI6IDcyLCAib3ZlcmR1ZV90cmFja2luZyI6IHRydWUsICJwcmlvcml0eV9sZXZlbHMiOiBbeyJob3VycyI6IDcyLCAibmFtZSI6ICJMb3cifSwgeyJob3VycyI6IDcyLCAibmFtZSI6ICJNZWRpdW0ifSwgeyJob3VycyI6IDcyLCAibmFtZSI6ICJIaWdoIn0sIHsiaG91cnMiOiA3MiwgIm5hbWUiOiAiQ3JpdGljYWwifV0sICJyZXNvbHV0aW9uX25vdGVzIjogdHJ1ZSwgInNob3dfYW5hbHl0aWNzIjogZmFsc2UsICJ0aGVtZSI6ICJibHVlIiwgInVyZ2VudF9maXJzdCI6IHRydWUsICJ3b3JrZmxvdyI6IFsiUGVuZGluZyIsICJJbiBwcm9ncmVzcyIsICJSZXNvbHZlZCJdfQ== -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -75,7 +75,7 @@
         </div>
         <div class="section-heading results"><strong id="result-count">Loading…</strong><button id="clear-filters" class="link-button" type="button">Clear filters</button></div>
         <p id="message" role="status" aria-live="polite"></p>
-        <div id="complaint-list" class="complaint-list" aria-live="polite"></div>
+        <div class="release-actions"><button type="button" id="run-automation" class="secondary">Run deployed automation</button><small class="muted">Apply current rules to open complaints.</small></div><div id="complaint-list" class="complaint-list" aria-live="polite"></div>
         <div class="pagination"><button id="previous" class="secondary" type="button">Previous</button><span id="page-count"></span><button id="next" class="secondary" type="button">Next</button></div>
       </section>
     </section>
@@ -93,26 +93,42 @@
         <h2>Deploy dashboard improvements</h2>
         <section class="rule-panel">
           <div class="rule-title"><h3>Complaint workflow designer</h3><span class="pill">Process rules</span></div>
-          <p class="muted">Define the ordered stages of an issue. Custom workflows require adjacent-stage transitions; administrators can move back one stage for corrections.</p>
+          <p class="muted">Define the ordered stages of an issue. Custom workflows require adjacent-stage transitions. Rename or retire intermediate stages with an explicit replacement; Pending and Resolved are protected.</p>
           <div id="workflow-editor" class="rule-list"></div>
           <div class="rule-add"><input id="new-stage" maxlength="40" placeholder="e.g. Under review" aria-label="New workflow stage"><button type="button" id="add-stage" class="secondary">Add stage</button></div>
         </section>
         <section class="rule-panel">
           <div class="rule-title"><h3>Priority &amp; resolution deadlines</h3><span class="pill">SLA rules</span></div>
-          <p class="muted">Order priorities from least to most urgent. Set how many hours each priority has from complaint creation. Higher priorities must have equal or shorter deadlines.</p>
+          <p class="muted">Order priorities from least to most urgent. Set how many hours each priority has from complaint creation. Higher priorities must have equal or shorter deadlines. Rename or retire priorities with a replacement.</p>
           <div id="priority-editor" class="rule-list"></div>
           <div class="rule-add"><input id="new-priority" maxlength="40" placeholder="e.g. Critical" aria-label="New priority"><button type="button" id="add-priority" class="secondary">Add priority</button></div>
         </section>
         <section class="rule-panel">
           <div class="rule-title"><h3>Department routing matrix</h3><span class="pill">Assignment rules</span></div>
-          <p class="muted">Choose which department handles each category. New complaints and category changes use this mapping. Existing assignments stay intact unless you use the complaint's Apply routing button.</p>
+          <p class="muted">Manage department names, ordering and category routes. Retired departments map to an explicit replacement. Clear a category route to use the default department.</p>
           <div class="rule-add"><input id="new-department" maxlength="40" placeholder="e.g. Network Operations" aria-label="New department"><button type="button" id="add-department" class="secondary">Add department</button></div>
-          <p id="team-list" class="muted"></p>
+          <div id="team-list" class="rule-list"></div>
+          <label>Default department<select id="fallback-team"></select></label>
           <div id="routing-editor" class="rule-list"></div>
           <div class="form-grid">
             <label>New complaint category<input name="new_category" placeholder="e.g. Water Supply" maxlength="40"></label>
             <label>Route new category to<select id="new-category-team" aria-label="New category department"></select></label>
           </div>
+        </section>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Complaint automation rules</h3><button type="button" class="secondary" id="add-automation">Add rule</button></div>
+          <p class="muted">Rules evaluate on complaint changes or when Run automation is selected. First matching rule per action wins. Resolved complaints are excluded.</p>
+          <div id="automation-editor" class="rule-list"></div>
+        </section>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Custom complaint fields</h3><button type="button" class="secondary" id="add-field">Add field</button></div>
+          <p class="muted">Add typed data fields to complaint cards. Required fields are enforced when resolving complaints. Archived fields retain their recorded values.</p>
+          <div id="field-editor" class="rule-list"></div>
+        </section>
+        <section class="rule-panel">
+          <div class="rule-title"><h3>Resolution policies</h3><button type="button" class="secondary" id="add-policy">Add policy</button></div>
+          <p class="muted">Define requirements for closure. The backend rejects resolution until all applicable policies are met.</p>
+          <div id="policy-editor" class="rule-list"></div>
         </section>
         <p id="rule-message" role="status" aria-live="polite"></p>
         <h3>Additional dashboard preferences</h3>
@@ -129,7 +145,16 @@
           <label class="wide">Administrator key<input name="admin_key" type="password" required maxlength="128" autocomplete="off"></label>
         </div>
         <p class="muted">Active categories: {{ categories|join(', ') }}</p>
-        <button class="primary" type="submit" disabled>Save &amp; deploy changes</button>
+        <section class="rule-panel impact-panel">
+          <h3>Deployment impact</h3>
+          <p class="muted">Preview validation, affected complaint counts, deadline changes and archival before committing. No data is changed by preview.</p>
+          <div id="impact-result" aria-live="polite"></div>
+          <div class="release-actions">
+            <button class="secondary" type="button" id="preview-release">Preview changes</button>
+            <button class="secondary" type="button" id="reset-draft">Reset draft</button>
+            <button class="primary" type="submit" disabled>Save &amp; deploy changes</button>
+          </div>
+        </section>
         <p id="deploy-message" role="status" aria-live="polite"></p>
       </form>
     </section>

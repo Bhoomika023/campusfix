@@ -6,6 +6,7 @@ import io
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -66,6 +67,12 @@ DEFAULT_SITE = {
     "priority_levels": [{"name": name, "hours": 72} for name in PRIORITIES],
     "departments": list(DEPARTMENTS),
     "department_routes": {c: DEPARTMENT_BY_CATEGORY.get(c, "Unassigned") for c in BASE_CATEGORIES},
+    "fallback_department": "Unassigned",
+    "aliases": {"status": {}, "priority": {}, "department": {}},
+    "automation_rules": [],
+    "custom_fields": [],
+    "archived_fields": [],
+    "resolution_policies": [],
 }
 LEGACY_FIELDS = {"name", "theme", "announcement"}
 SITE_FIELDS = set(DEFAULT_SITE)
@@ -128,7 +135,7 @@ def validate_site(data):
             raise ValueError(f"Original {field} names must be retained.")
         return values
 
-    workflow = names(data["workflow"], "workflow stage", STATUSES, 12)
+    workflow = names(data["workflow"], "workflow stage", ("Pending", "Resolved"), 12)
     if workflow[0] != "Pending" or workflow[-1] != "Resolved":
         raise ValueError("Workflow must begin with Pending and end with Resolved.")
     result["workflow"] = workflow
@@ -138,9 +145,9 @@ def validate_site(data):
         not isinstance(t, dict) or set(t) != {"name", "hours"} for t in tiers
     ):
         raise ValueError("Invalid priority rules.")
-    labels = names([t["name"] for t in tiers], "priority", PRIORITIES, 10)
-    if not labels.index("Low") < labels.index("Medium") < labels.index("High"):
-        raise ValueError("Low, Medium and High must remain in ascending order.")
+    labels = names([t["name"] for t in tiers], "priority", (), 10)
+    if not labels:
+        raise ValueError("At least one priority is required.")
     deadlines = [t["hours"] for t in tiers]
     if any(type(h) is not int or not 1 <= h <= 720 for h in deadlines):
         raise ValueError("Each priority deadline must be 1–720 whole hours.")
@@ -148,17 +155,22 @@ def validate_site(data):
         raise ValueError("Higher priorities cannot have longer deadlines than lower priorities.")
     result["priority_levels"] = [{"name": n, "hours": h} for n, h in zip(labels, deadlines)]
 
-    teams = names(data["departments"], "department", DEPARTMENTS, 24)
+    teams = names(data["departments"], "department", ("Unassigned",), 24)
     result["departments"] = teams
     routes = data["department_routes"]
     if not isinstance(routes, dict) or not set(routes).issubset(categories):
         raise ValueError("Invalid routing categories.")
+    fallback = data["fallback_department"]
+    if fallback not in teams:
+        raise ValueError("Fallback department must be configured.")
+    result["fallback_department"] = fallback
     result["department_routes"] = {}
     for category in categories:
-        team = routes.get(category, DEPARTMENT_BY_CATEGORY.get(category, "Unassigned"))
-        if team not in teams:
-            raise ValueError("Routing rules must target a configured department.")
+        team = routes.get(category, DEPARTMENT_BY_CATEGORY.get(category) if DEPARTMENT_BY_CATEGORY.get(category) in teams else fallback)
+        if team is not None and team not in teams:
+            raise ValueError("Routing rules must target a configured department or use the fallback.")
         result["department_routes"][category] = team
+    result.update(validate_extensions(data, result))
     return result
 
 
@@ -183,10 +195,327 @@ def complaint_deadline(row, site):
 
 
 def public_complaint(row, site):
-    result = dict(row)
-    deadline = complaint_deadline(row, site)
-    result["deadline_at"] = deadline.isoformat()
+    result = effective_record(row, site)
+    result["deadline_at"] = complaint_deadline(result, site).isoformat()
+    result["custom_values"] = json.loads(result.get("custom_values") or "{}")
+    result["resolution_blockers"] = resolution_blockers(result, site)
     return result
+
+
+def active_names(site, field):
+    return {"status": site["workflow"], "priority": priority_names(site),
+            "department": site["departments"]}[field]
+
+
+def validate_extensions(data, site):
+    """Validate only declarative, allowlisted configuration; never execute user code."""
+    aliases = data["aliases"]
+    if not isinstance(aliases, dict) or set(aliases) != {"status", "priority", "department"}:
+        raise ValueError("Invalid migration map.")
+    for field, mapping in aliases.items():
+        if not isinstance(mapping, dict) or len(mapping) > 200:
+            raise ValueError("Too many retired names.")
+        names = active_names(site, field)
+        for old, target in mapping.items():
+            if clean_text(old, "Retired name", 40) != old or old in names or target not in names:
+                raise ValueError("Invalid retired-name replacement.")
+    def collection(key, limit):
+        items = data[key]
+        if not isinstance(items, list) or len(items) > limit or any(not isinstance(x, dict) for x in items):
+            raise ValueError(f"Invalid {key}.")
+        return copy.deepcopy(items)
+
+    fields = collection("custom_fields", 18)
+    archived = collection("archived_fields", 200)
+    field_ids = set()
+    labels = set()
+    for field in fields + archived:
+        if set(field) != {"id", "label", "type", "required", "category", "options"}:
+            raise ValueError("Invalid custom field structure.")
+        fid = field["id"]
+        if not isinstance(fid, str) or not re.fullmatch(r"f_[a-f0-9]{16}", fid) or fid in field_ids:
+            raise ValueError("Custom field IDs must be unique.")
+        field_ids.add(fid)
+        field["label"] = clean_text(field["label"], "Field label", 48)
+        if field in fields:
+            if field["label"].casefold() in labels:
+                raise ValueError("Custom field names must be unique.")
+            labels.add(field["label"].casefold())
+        if field["type"] not in ("text", "number", "date", "select", "checkbox", "textarea"):
+            raise ValueError("Invalid field type.")
+        if type(field["required"]) is not bool or field["category"] not in ["", *site["categories"]]:
+            raise ValueError("Invalid custom field scope.")
+        options = field["options"]
+        if not isinstance(options, list) or len(options) > 20:
+            raise ValueError("Invalid dropdown options.")
+        field["options"] = [clean_text(x, "Dropdown option", 60) for x in options]
+        if len(set(field["options"])) != len(options):
+            raise ValueError("Duplicate dropdown options.")
+        if field["type"] == "select" and not options:
+            raise ValueError("Dropdown fields require options.")
+        if field["type"] != "select" and options:
+            raise ValueError("Only dropdown fields may have options.")
+
+    rules = collection("automation_rules", 30)
+    choices = {"category": site["categories"], "status": site["workflow"],
+               "priority": priority_names(site), "department": site["departments"]}
+    for rule in rules:
+        if set(rule) != {"name", "field", "operator", "value", "action", "target", "enabled"}:
+            raise ValueError("Invalid automation rule.")
+        rule["name"] = clean_text(rule["name"], "Rule name", 48)
+        field, op, val, action, target = (rule[k] for k in ("field", "operator", "value", "action", "target"))
+        if type(rule["enabled"]) is not bool:
+            raise ValueError("Rule enabled must be boolean.")
+        if field in choices:
+            if op not in ("equals", "not_equals") or val not in choices[field]:
+                raise ValueError("Automation condition references an unavailable value.")
+        elif field == "location":
+            if op not in ("equals", "not_equals", "contains"):
+                raise ValueError("Invalid location condition.")
+            rule["value"] = clean_text(val, "Location condition", 100)
+        elif field == "overdue_hours":
+            if op != "at_least" or type(val) is not int or not 1 <= val <= 8760:
+                raise ValueError("Overdue condition must be 1–8760 hours.")
+        else:
+            raise ValueError("Unknown automation condition.")
+        if action == "priority":
+            if target not in priority_names(site):
+                raise ValueError("Automation priority is unavailable.")
+        elif action == "department":
+            if target not in site["departments"] or not site["department_assignment"]:
+                raise ValueError("Automation department is unavailable or assignment disabled.")
+        elif action == "review_flag":
+            if target is not True:
+                raise ValueError("Review automation must flag for review.")
+        else:
+            raise ValueError("Unknown automation action.")
+
+    policies = collection("resolution_policies", 30)
+    active_fields = {f["id"]: f for f in fields}
+    for policy in policies:
+        if set(policy) != {"name", "scope", "value", "requirement", "field_id"}:
+            raise ValueError("Invalid resolution policy.")
+        policy["name"] = clean_text(policy["name"], "Policy name", 48)
+        if policy["scope"] == "all":
+            if policy["value"] != "":
+                raise ValueError("All-complaint policy cannot have a scope value.")
+        elif policy["scope"] in ("category", "priority"):
+            if policy["value"] not in choices[policy["scope"]]:
+                raise ValueError("Resolution policy references an unavailable value.")
+        else:
+            raise ValueError("Invalid policy scope.")
+        requirement = policy["requirement"]
+        if requirement in ("field_filled", "field_checked"):
+            f = active_fields.get(policy["field_id"])
+            if not f or (requirement == "field_checked" and f["type"] != "checkbox"):
+                raise ValueError("Resolution policy references an invalid custom field.")
+            if f["category"] and not (policy["scope"] == "category" and policy["value"] == f["category"]):
+                raise ValueError("Policy scope must match its category-specific field.")
+        elif requirement in ("notes", "department", "review_cleared"):
+            if policy["field_id"] != "":
+                raise ValueError("Unexpected policy field.")
+            if requirement == "notes" and not site["resolution_notes"]:
+                raise ValueError("Enable resolution notes before requiring them.")
+            if requirement == "department" and not site["department_assignment"]:
+                raise ValueError("Enable department assignment before requiring it.")
+        else:
+            raise ValueError("Invalid resolution requirement.")
+    return {"aliases": copy.deepcopy(aliases), "custom_fields": fields, "archived_fields": archived,
+            "automation_rules": rules, "resolution_policies": policies}
+
+
+def effective_record(row, site):
+    """Logical migration: resolve retired labels without destructively replacing SQLite values."""
+    result = dict(row)
+    for field in ("status", "priority", "department"):
+        value = result[field]
+        result[field] = site["aliases"][field].get(value, value)
+    return result
+
+
+def field_value_valid(field, value):
+    if value is None or value == "":
+        return True
+    kind = field["type"]
+    if kind in ("text", "textarea"):
+        return isinstance(value, str) and len(value) <= (1000 if kind == "textarea" else 200) and "\x00" not in value
+    if kind == "number":
+        return type(value) in (int, float) and abs(value) <= 1e12 and math.isfinite(value)
+    if kind == "checkbox":
+        return type(value) is bool
+    if kind == "select":
+        return isinstance(value, str) and value in field["options"]
+    if kind == "date":
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return False
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def values_dict(record):
+    value = record.get("custom_values", "{}")
+    return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def merge_custom_values(prior, candidate, changes, site):
+    original = values_dict(prior)
+    fields = {f["id"]: f for f in site["custom_fields"] if not f["category"] or f["category"] == candidate["category"]}
+    for fid, value in changes.items():
+        f = fields.get(fid)
+        if not f or not field_value_valid(f, value):
+            raise ValueError("Invalid or unavailable custom field value.")
+        if value is None or value == "":
+            original.pop(fid, None)
+        else:
+            original[fid] = value
+    return original
+
+
+def has_value(field, value):
+    return field_value_valid(field, value) and value is not None and value != "" and (
+        not isinstance(value, str) or bool(value.strip()))
+
+
+def resolution_blockers(record, site):
+    values = values_dict(record)
+    fields = {f["id"]: f for f in site["custom_fields"]}
+    blockers = []
+    for f in fields.values():
+        if (not f["category"] or f["category"] == record["category"]) and f["required"]:
+            if not has_value(f, values.get(f["id"])):
+                blockers.append(f["label"] + " is required")
+    for policy in site["resolution_policies"]:
+        if policy["scope"] != "all" and record[policy["scope"]] != policy["value"]:
+            continue
+        requirement = policy["requirement"]
+        if requirement == "notes":
+            passed = bool(record.get("resolution_notes", "").strip())
+        elif requirement == "department":
+            passed = record.get("department") in site["departments"] and record["department"] != "Unassigned"
+        elif requirement == "review_cleared":
+            passed = not record.get("review_flag")
+        elif requirement == "field_checked":
+            passed = values.get(policy["field_id"]) is True
+        else:
+            passed = has_value(fields[policy["field_id"]], values.get(policy["field_id"]))
+        if not passed:
+            blockers.append(policy["name"])
+    return blockers
+
+
+def automation_updates(record, site, now=None):
+    if record["status"] == "Resolved":
+        return {}
+    now = now or datetime.now(timezone.utc)
+    updates = {}
+    for rule in site["automation_rules"]:
+        if not rule["enabled"] or rule["action"] in updates:
+            continue
+        field, op, val = rule["field"], rule["operator"], rule["value"]
+        if field == "overdue_hours":
+            match = (now - complaint_deadline(record, site)).total_seconds() >= val * 3600
+        else:
+            actual = record[field]
+            match = (actual == val if op == "equals" else actual != val if op == "not_equals"
+                     else val.casefold() in str(actual).casefold())
+        if match:
+            if field == "overdue_hours" and rule["action"] == "priority":
+                priorities = priority_names(site)
+                if record["priority"] in priorities and priorities.index(rule["target"]) <= priorities.index(record["priority"]):
+                    continue  # An overdue escalation may increase urgency only.
+            updates[rule["action"]] = rule["target"]
+    return updates
+
+
+def write_updates(db, complaint_id, updates):
+    if not updates:
+        return
+    if not set(updates).issubset({"status", "priority", "category", "department", "resolution_notes", "custom_values", "review_flag"}):
+        raise ValueError("Invalid database update.")
+    db.execute("UPDATE complaints SET " + ", ".join(f"{k} = ?" for k in updates) + " WHERE id = ?",
+               [*updates.values(), complaint_id])
+
+
+def prepare_release(current, data, rows):
+    """Compose cumulative aliases and archive schema definitions. No writes during preview."""
+    if not isinstance(data, dict):
+        raise ValueError("Send a configuration object.")
+    baseline = {"name", "theme", "announcement", "new_category", "overdue_hours",
+                "workflow", "priority_levels", "departments", "department_routes", *FEATURES}
+    optional = {"fallback_department", "automation_rules", "custom_fields", "resolution_policies",
+                "replacements", "admin_key", "preview_hash"}
+    if not baseline.issubset(data) or not set(data).issubset(baseline | optional):
+        raise ValueError("Invalid deployment request fields.")
+    config = copy.deepcopy(current)
+    for key in (baseline - {"new_category"}) | {"fallback_department", "automation_rules", "custom_fields", "resolution_policies"}:
+        if key in data:
+            config[key] = copy.deepcopy(data[key])
+    category = data["new_category"]
+    if not isinstance(category, str):
+        raise ValueError("Invalid category.")
+    if category.strip():
+        category = clean_text(category, "New category", 40)
+        if category.casefold() in {x.casefold() for x in config["categories"]}:
+            raise ValueError("This category already exists.")
+        config["categories"].append(category)
+    replacements = data.get("replacements", {})
+    if not isinstance(replacements, dict) or not set(replacements).issubset({"status", "priority", "department"}):
+        raise ValueError("Invalid replacement map.")
+    # Do not trust precomputed aliases or archives supplied by the client.
+    config["aliases"] = {"status": {}, "priority": {}, "department": {}}
+    config["archived_fields"] = copy.deepcopy(current["archived_fields"])
+    if not isinstance(config["custom_fields"], list) or any(not isinstance(f, dict) or not isinstance(f.get("id"), str) for f in config["custom_fields"]):
+        raise ValueError("Invalid custom fields.")
+    new_ids = {f["id"] for f in config["custom_fields"]}
+    config["archived_fields"].extend(f for f in current["custom_fields"] if f["id"] not in new_ids)
+    # Validate structure and references before composing aliases.
+    proposed = validate_site(config)
+    migrations = []
+    for field in config["aliases"]:
+        old, new = active_names(current, field), active_names(proposed, field)
+        removed = set(old) - set(new)
+        mapping = replacements.get(field, {})
+        if not isinstance(mapping, dict) or set(mapping) != removed or any(v not in new for v in mapping.values()):
+            raise ValueError(f"Choose a replacement for every removed {field}.")
+        if {n.casefold() for n in new} & {n.casefold() for n in current["aliases"][field]}:
+            raise ValueError(f"Retired {field} names cannot be reused.")
+        if {n.casefold() for n in removed} & {n.casefold() for n in new}:
+            raise ValueError("Case-only renames are not supported; use a distinct name.")
+        if field == "status" and "Resolved" in mapping.values():
+            raise ValueError("Retired open stages cannot map to Resolved; resolve complaints through the normal policy checks.")
+        proposed["aliases"][field] = {
+            old_name: mapping.get(target, target) for old_name, target in current["aliases"][field].items()
+        }
+        proposed["aliases"][field].update(mapping)
+        for old_name, target in sorted(mapping.items()):
+            count = sum(effective_record(row, current)[field] == old_name for row in rows)
+            migrations.append({"field": field, "from": old_name, "to": target, "complaints": count})
+    proposed = validate_site(proposed)
+    changed_rows = 0
+    invalid = 0
+    deadline_changes = 0
+    before_blocked = after_blocked = 0
+    for row in rows:
+        before, after = effective_record(row, current), effective_record(row, proposed)
+        changed_rows += any(before[k] != after[k] for k in ("status", "priority", "department"))
+        deadline_changes += complaint_deadline(before, current) != complaint_deadline(after, proposed)
+        values = values_dict(after)
+        invalid += sum(f["id"] in values and not field_value_valid(f, values[f["id"]]) for f in proposed["custom_fields"])
+        if before["status"] != "Resolved":
+            before_blocked += bool(resolution_blockers(before, current))
+        if after["status"] != "Resolved":
+            after_blocked += bool(resolution_blockers(after, proposed))
+    changed = [k for k in proposed if proposed[k] != current[k]]
+    # Hash the proposed configuration, not live complaint counts (which can change during preview).
+    digest = hashlib.sha256(json.dumps(proposed, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return proposed, {"hash": digest, "changed": changed, "migrations": migrations,
+                      "affected_complaints": changed_rows, "deadline_changes": deadline_changes,
+                      "invalid_custom_values": invalid, "before_blocked": before_blocked,
+                      "after_blocked": after_blocked, "archived_fields": len(proposed["archived_fields"]) - len(current["archived_fields"])}
 
 
 def read_site_config(html):
@@ -281,6 +610,8 @@ def migrate_database(db, seed_demo):
         "department": "TEXT NOT NULL DEFAULT 'Unassigned'",
         "resolution_notes": "TEXT NOT NULL DEFAULT ''",
         "is_demo": "INTEGER NOT NULL DEFAULT 0",
+        "custom_values": "TEXT NOT NULL DEFAULT '{}'",
+        "review_flag": "INTEGER NOT NULL DEFAULT 0",
     }.items():
         if name not in columns:
             db.execute(f"ALTER TABLE complaints ADD COLUMN {name} {definition}")
@@ -315,7 +646,7 @@ def create_app(test_config=None):
     app.config.update(
         DATABASE=os.environ.get("DATABASE_PATH", str(Path("data") / "campusfix.db")),
         VERSION=os.environ.get("APP_VERSION", "local-dev"),
-        MAX_CONTENT_LENGTH=16 * 1024,
+        MAX_CONTENT_LENGTH=128 * 1024,
         SEED_DEMO_DATA=None,
         SECRET_KEY=secrets.token_bytes(32),
         SESSION_COOKIE_HTTPONLY=True,
@@ -327,7 +658,7 @@ def create_app(test_config=None):
     if test_config:
         app.config.update(test_config)
     template_path = Path(app.root_path) / "templates" / "index.html"
-    site = read_site_config(template_path.read_text(encoding="utf-8"))
+    site = validate_site(read_site_config(template_path.read_text(encoding="utf-8")))
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
 
     def connect():
@@ -464,8 +795,11 @@ def create_app(test_config=None):
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (cleaned["title"], category, priority,
                   cleaned["location"], cleaned["description"],
-                  site["department_routes"].get(category, "Unassigned") if site["department_assignment"] else "Unassigned"))
+                  (site["department_routes"].get(category) or site["fallback_department"]) if site["department_assignment"] else "Unassigned"))
             row = db.execute("SELECT * FROM complaints WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            updates = automation_updates(effective_record(row, site), site)
+            write_updates(db, row["id"], updates)
+            row = db.execute("SELECT * FROM complaints WHERE id = ?", (row["id"],)).fetchone()
         return jsonify(public_complaint(row, site)), 201
 
     @app.patch("/api/complaints/<int:complaint_id>")
@@ -476,6 +810,8 @@ def create_app(test_config=None):
             allowed["department"] = site["departments"]
         if site["resolution_notes"]:
             allowed["resolution_notes"] = None
+        allowed["custom_values"] = None
+        allowed["review_flag"] = None
         if not isinstance(data, dict) or not data or not set(data).issubset(allowed):
             return jsonify(error="Invalid or disabled complaint update."), 400
         for field, value in data.items():
@@ -483,6 +819,12 @@ def create_app(test_config=None):
                 if not isinstance(value, str) or len(value) > 1000 or "\x00" in value:
                     return jsonify(error="Resolution notes must be at most 1000 characters."), 400
                 data[field] = value.strip()
+            elif field == "custom_values":
+                if not isinstance(value, dict):
+                    return jsonify(error="Custom values must be an object."), 400
+            elif field == "review_flag":
+                if type(value) is not bool:
+                    return jsonify(error="Review flag must be true or false."), 400
             elif value not in allowed[field]:
                 return jsonify(error=f"Choose a valid {field}."), 400
         with closing(connect()) as db, db:
@@ -490,16 +832,31 @@ def create_app(test_config=None):
             previous = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
             if previous is None:
                 return jsonify(error="Complaint not found."), 404
-            if "status" in data and not valid_transition(site["workflow"], previous["status"], data["status"]):
+            prior = effective_record(previous, site)
+            manual_fields = set(data)
+            if "status" in data and not valid_transition(site["workflow"], prior["status"], data["status"]):
                 return jsonify(error="Move to the adjacent workflow stage; skipping stages is not allowed."), 400
             if (site["department_assignment"] and "category" in data and
-                    data["category"] != previous["category"] and "department" not in data):
-                data["department"] = site["department_routes"].get(data["category"], "Unassigned")
-            assignments = ", ".join(f"{field} = ?" for field in data)
-            cursor = db.execute(f"UPDATE complaints SET {assignments} WHERE id = ?",
-                                list(data.values()) + [complaint_id])
-            if cursor.rowcount == 0:
-                return jsonify(error="Complaint not found."), 404
+                    data["category"] != prior["category"] and "department" not in data):
+                data["department"] = (site["department_routes"].get(data["category"]) or site["fallback_department"])
+            candidate = {**prior, **data}
+            if "custom_values" in data:
+                try:
+                    values = merge_custom_values(prior, candidate, data["custom_values"], site)
+                except ValueError as error:
+                    return jsonify(error=str(error)), 400
+                data["custom_values"] = json.dumps(values, ensure_ascii=False)
+                candidate["custom_values"] = data["custom_values"]
+            # Rules run on operational edits to open complaints, never on resolution itself.
+            automated = automation_updates(candidate, site)
+            # Explicit department/priority/review changes take precedence for this operation.
+            automated = {k: v for k, v in automated.items() if k not in manual_fields}
+            candidate.update(automated)
+            if candidate["status"] == "Resolved" and prior["status"] != "Resolved":
+                blockers = resolution_blockers(candidate, site)
+                if blockers:
+                    return jsonify(error="Cannot resolve: " + "; ".join(blockers)), 400
+            write_updates(db, complaint_id, {**data, **automated})
             row = db.execute("SELECT * FROM complaints WHERE id = ?", (complaint_id,)).fetchone()
         return jsonify(public_complaint(row, site))
 
@@ -513,11 +870,43 @@ def create_app(test_config=None):
             rows = db.execute("SELECT * FROM complaints ORDER BY id DESC").fetchall()
         output = io.StringIO(newline="")
         writer = csv.writer(output)
-        writer.writerow((*fields, "deadline_at"))
+        configured = site["custom_fields"]
+        writer.writerow([*fields, "deadline_at", "review_flag", *[csv_cell(f["label"]) for f in configured], "archived_custom_values"])
         for row in rows:
-            writer.writerow([csv_cell(row[field]) for field in fields] + [complaint_deadline(row, site).isoformat()])
+            record = public_complaint(row, site)
+            values = record["custom_values"]
+            active_ids = {f["id"] for f in configured}
+            archived = {k: v for k, v in values.items() if k not in active_ids}
+            writer.writerow([csv_cell(record[field]) for field in fields] + [
+                record["deadline_at"], record["review_flag"],
+                *[csv_cell(values.get(f["id"], "")) for f in configured],
+                csv_cell(json.dumps(archived, ensure_ascii=False))])
         return Response(output.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="campusfix-complaints.csv"'})
+
+    @app.post("/api/deploy/preview")
+    def preview_release():
+        data = request.get_json(silent=True)
+        try:
+            with closing(connect()) as db:
+                proposed, impact = prepare_release(site, data, db.execute("SELECT * FROM complaints").fetchall())
+            return jsonify(impact)
+        except (ValueError, TypeError, KeyError) as error:
+            return jsonify(error=str(error) if isinstance(error, ValueError) else "Invalid configuration."), 400
+
+    @app.post("/api/automation/run")
+    def run_automation():
+        changed = 0
+        with closing(connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in db.execute("SELECT * FROM complaints").fetchall():
+                record = effective_record(row, site)
+                updates = automation_updates(record, site)
+                updates = {k: v for k, v in updates.items() if record[k] != v}
+                if updates:
+                    write_updates(db, row["id"], updates)
+                    changed += 1
+        return jsonify(updated=changed)
 
     @app.post("/api/deploy")
     def deploy():
@@ -538,42 +927,13 @@ def create_app(test_config=None):
         if not DEPLOY_LOCK.acquire(blocking=False):
             return jsonify(error="A deployment request is already being processed."), 409
         try:
-            required = {"admin_key", "name", "theme", "announcement",
-                        "new_category", "overdue_hours", "workflow", "priority_levels",
-                        "departments", "department_routes", *FEATURES}
-            if set(data) != required:
-                return jsonify(error="Invalid deployment request fields."), 400
-
-            categories = list(site["categories"])
-            new_category = data["new_category"]
-            if not isinstance(new_category, str):
-                raise ValueError("Invalid new category.")
-            if new_category.strip():
-                new_category = clean_text(new_category, "New category", 40)
-                if new_category.casefold() in {item.casefold() for item in categories}:
-                    raise ValueError("This category already exists.")
-                categories.append(new_category)
-
-            proposed = validate_site({
-                "name": data["name"],
-                "theme": data["theme"],
-                "announcement": data["announcement"],
-                "categories": categories,
-                **{field: data[field] for field in FEATURES},
-                "overdue_hours": data["overdue_hours"],
-                "workflow": data["workflow"],
-                "priority_levels": data["priority_levels"],
-                "departments": data["departments"],
-                "department_routes": data["department_routes"],
-            })
-            # Keep existing configured values to preserve saved complaints.
-            for previous, updated in (
-                (site["workflow"], proposed["workflow"]),
-                (priority_names(site), priority_names(proposed)),
-                (site["departments"], proposed["departments"]),
-            ):
-                if not set(previous).issubset(updated):
-                    raise ValueError("Existing workflow stages, priorities and departments cannot be removed.")
+            with closing(connect()) as db:
+                proposed, impact = prepare_release(site, data, db.execute("SELECT * FROM complaints").fetchall())
+            if impact["invalid_custom_values"]:
+                return jsonify(error="Correct incompatible stored custom values before deploying."), 400
+            # Require a valid preview of the exact proposed configuration.
+            if data.get("preview_hash") != impact["hash"]:
+                return jsonify(error="Preview the current configuration changes before deployment."), 409
             remote = github_request("GET", token)
             if not isinstance(remote, dict) or remote.get("encoding") != "base64":
                 return jsonify(error="Unexpected GitHub file encoding."), 502

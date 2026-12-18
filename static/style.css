@@ -12,3 +12,22 @@ a{color:var(--accent);text-decoration:none}button,input,select,textarea{font:inh
 
 .rule-panel{border:1px solid var(--line);border-left:4px solid var(--accent);padding:18px;border-radius:10px;margin:18px 0;background:#fbfcff}.rule-title{display:flex;align-items:center;justify-content:space-between;gap:12px}.rule-list{display:grid;gap:8px;margin:14px 0}.rule-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;background:white;border:1px solid var(--line);padding:10px 12px;border-radius:8px}.priority-rule{grid-template-columns:minmax(0,1fr) minmax(100px,145px) auto}.rule-row strong{overflow-wrap:anywhere}.rule-actions,.rule-add{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.rule-add input{flex:1;min-width:125px}.rule-button{padding:5px 10px;min-width:34px}.route-rule{grid-template-columns:minmax(0,1fr) minmax(140px,1fr)}.deadline{font-size:12px;color:var(--muted);margin-top:12px}.rule-panel .form-grid{margin-top:14px}.controls .link-button{text-align:left;font-size:12px;white-space:normal}.rule-title h3{font-size:17px}
 @media(max-width:650px){.priority-rule{grid-template-columns:minmax(0,1fr) minmax(85px,1fr)}.priority-rule .rule-actions{grid-column:1/-1}.rule-panel{padding:12px}.rule-row{padding:8px}.route-rule{grid-template-columns:1fr}}
+
+/* Configuration Studio and complaint extensions */
+.manage-row{grid-template-columns:minmax(130px,1fr) auto;align-items:center}
+.manage-row:has(input[type=number]){grid-template-columns:minmax(130px,1fr) minmax(100px,140px) auto}
+.manage-row .replacement{grid-column:1/-1;display:flex;align-items:center;gap:8px}
+.replacement select{flex:1}
+.builder-card{border:1px solid var(--line);border-radius:9px;padding:14px;background:white;display:grid;gap:12px}
+.builder-card .rule-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:10px}
+.builder-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}
+.builder-grid label:has(input[type=checkbox]),.custom-values label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}
+.builder-grid input[type=checkbox],.custom-values input[type=checkbox]{width:auto;min-width:18px}
+.release-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.impact-panel{background:#eef5fc}.impact-panel #impact-result{margin-top:12px;line-height:1.6;overflow-wrap:anywhere}
+.custom-values{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.custom-values h4{grid-column:1/-1;margin:0;color:var(--accent)}
+.custom-values label{display:grid;gap:6px}.custom-values button{justify-self:start}
+.route-rule{grid-template-columns:minmax(100px,1fr) minmax(130px,1fr) auto}
+@media(max-width:850px){.builder-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.manage-row,.manage-row:has(input[type=number]){grid-template-columns:1fr}.route-rule{grid-template-columns:1fr}.custom-values{grid-template-columns:1fr}}
+@media(max-width:520px){.builder-grid{grid-template-columns:1fr}.manage-row .replacement{flex-wrap:wrap}}
